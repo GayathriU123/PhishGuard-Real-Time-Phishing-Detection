@@ -15,6 +15,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application files
 COPY . .
 
+# Ensure supervised URL model artifact is built inside the image runtime
+RUN python -m ml.src.train_pure
+
 # Expose port
 EXPOSE 8000
 

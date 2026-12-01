@@ -1,0 +1,21 @@
+phish_id,url,phish_detail_url,submission_time,verified,verification_time,online,target
+8001001,https://paypal.account-verify.security-notice.com/login?id=892,http://www.phishtank.com/phish_detail.php?phish_id=8001001,2026-11-18T10:00:00+00:00,yes,2026-11-18T10:05:00+00:00,yes,PayPal
+8001002,http://192.168.1.50/admin-login.html,http://www.phishtank.com/phish_detail.php?phish_id=8001002,2026-11-18T10:01:00+00:00,yes,2026-11-18T10:06:00+00:00,yes,Generic Bank
+8001003,https://secure-login.appleid.apple-icloud-verify.org/auth/signin,http://www.phishtank.com/phish_detail.php?phish_id=8001003,2026-11-18T10:02:00+00:00,yes,2026-11-18T10:07:00+00:00,yes,Apple
+8001004,https://microsoft-office365-security-portal.online/login.php,http://www.phishtank.com/phish_detail.php?phish_id=8001004,2026-11-18T10:03:00+00:00,yes,2026-11-18T10:08:00+00:00,yes,Microsoft
+8001005,https://chase-bank-online-security-update.net/myaccount/access,http://www.phishtank.com/phish_detail.php?phish_id=8001005,2026-11-18T10:04:00+00:00,yes,2026-11-18T10:09:00+00:00,yes,Chase
+8001006,https://wells-fargo-alert-verification.com/identity/signin,http://www.phishtank.com/phish_detail.php?phish_id=8001006,2026-11-18T10:05:00+00:00,yes,2026-11-18T10:10:00+00:00,yes,Wells Fargo
+8001007,https://amazon-prime-billing-support.info/account/verify,http://www.phishtank.com/phish_detail.php?phish_id=8001007,2026-11-18T10:06:00+00:00,yes,2026-11-18T10:11:00+00:00,yes,Amazon
+8001008,https://netflix-subscription-renew.account-manage.cc/login,http://www.phishtank.com/phish_detail.php?phish_id=8001008,2026-11-18T10:07:00+00:00,yes,2026-11-18T10:12:00+00:00,yes,Netflix
+8001009,https://facebook-meta-security-support-appeal.top/review,http://www.phishtank.com/phish_detail.php?phish_id=8001009,2026-11-18T10:08:00+00:00,yes,2026-11-18T10:13:00+00:00,yes,Facebook
+8001010,https://bankofamerica-alert-safezone.vip/auth/secure-portal,http://www.phishtank.com/phish_detail.php?phish_id=8001010,2026-11-18T10:09:00+00:00,yes,2026-11-18T10:14:00+00:00,yes,Bank of America
+8001011,https://binance-wallet-security-unlock.xyz/connect-wallet,http://www.phishtank.com/phish_detail.php?phish_id=8001011,2026-11-18T10:10:00+00:00,yes,2026-11-18T10:15:00+00:00,yes,Binance
+8001012,https://coinbase-pro-security-auth-id.biz/signin/wallet,http://www.phishtank.com/phish_detail.php?phish_id=8001012,2026-11-18T10:11:00+00:00,yes,2026-11-18T10:16:00+00:00,yes,Coinbase
+8001013,http://203.0.113.15/login-customer/verify.php?token=928,http://www.phishtank.com/phish_detail.php?phish_id=8001013,2026-11-18T10:12:00+00:00,yes,2026-11-18T10:17:00+00:00,yes,Other
+8001014,https://irs-tax-refund-claim-portal.support/file-tax/verify,http://www.phishtank.com/phish_detail.php?phish_id=8001014,2026-11-18T10:13:00+00:00,yes,2026-11-18T10:18:00+00:00,yes,IRS
+8001015,https://dhl-express-package-tracking-notice.com/re-delivery,http://www.phishtank.com/phish_detail.php?phish_id=8001015,2026-11-18T10:14:00+00:00,yes,2026-11-18T10:19:00+00:00,yes,DHL
+8001016,https://fedex-parcel-delivery-fee-update.org/shipment/pay,http://www.phishtank.com/phish_detail.php?phish_id=8001016,2026-11-18T10:15:00+00:00,yes,2026-11-18T10:20:00+00:00,yes,FedEx
+8001017,https://usps-post-office-redelivery-address.online/step2,http://www.phishtank.com/phish_detail.php?phish_id=8001017,2026-11-18T10:16:00+00:00,yes,2026-11-18T10:21:00+00:00,yes,USPS
+8001018,https://google-drive-shared-doc-view.account-sync.app/file,http://www.phishtank.com/phish_detail.php?phish_id=8001018,2026-11-18T10:17:00+00:00,yes,2026-11-18T10:22:00+00:00,yes,Google
+8001019,https://dropbox-file-share-secure-download.info/doc/verify,http://www.phishtank.com/phish_detail.php?phish_id=8001019,2026-11-18T10:18:00+00:00,yes,2026-11-18T10:23:00+00:00,yes,Dropbox
+8001020,https://att-wireless-billing-account-verify.co/myatt,http://www.phishtank.com/phish_detail.php?phish_id=8001020,2026-11-18T10:19:00+00:00,yes,2026-11-18T10:24:00+00:00,yes,AT&T

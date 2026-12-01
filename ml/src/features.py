@@ -129,6 +129,12 @@ def extract_url_features(value: str) -> dict[str, float]:
     }
 
 
+def extract_suspicious_tokens(value: str) -> list[str]:
+    normalized, _, _ = parse_http_url(value)
+    tokens = set(_TOKEN_PATTERN.findall(normalized.lower()))
+    return [token for token in SUSPICIOUS_TOKENS if token in tokens]
+
+
 def redact_url(value: str) -> str:
     normalized, parsed, _ = parse_http_url(value)
     path = parsed.path or "/"
@@ -143,12 +149,21 @@ def url_hash(value: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
-def rule_evidence(features: dict[str, float]) -> list[dict[str, str | int]]:
+def rule_evidence(
+    features: dict[str, float], url_value: str | None = None
+) -> list[dict[str, str | int]]:
     evidence: list[dict[str, str | int]] = []
+    matched_tokens: list[str] = []
+    if url_value:
+        try:
+            matched_tokens = extract_suspicious_tokens(url_value)
+        except ValueError:
+            matched_tokens = []
     if features["has_ip_host"]:
         evidence.append(
             {
                 "type": "rule",
+                "source": "url",
                 "severity": "high",
                 "points": 30,
                 "title": "IP address used as hostname",
@@ -159,6 +174,7 @@ def rule_evidence(features: dict[str, float]) -> list[dict[str, str | int]]:
         evidence.append(
             {
                 "type": "rule",
+                "source": "url",
                 "severity": "medium",
                 "points": 20,
                 "title": "Punycode hostname",
@@ -169,6 +185,7 @@ def rule_evidence(features: dict[str, float]) -> list[dict[str, str | int]]:
         evidence.append(
             {
                 "type": "rule",
+                "source": "url",
                 "severity": "medium",
                 "points": 15,
                 "title": "Unusually long URL",
@@ -179,6 +196,7 @@ def rule_evidence(features: dict[str, float]) -> list[dict[str, str | int]]:
         evidence.append(
             {
                 "type": "rule",
+                "source": "url",
                 "severity": "low",
                 "points": 7,
                 "title": "Long URL",
@@ -189,6 +207,7 @@ def rule_evidence(features: dict[str, float]) -> list[dict[str, str | int]]:
         evidence.append(
             {
                 "type": "rule",
+                "source": "url",
                 "severity": "medium",
                 "points": 12,
                 "title": "Deep subdomain chain",
@@ -196,19 +215,23 @@ def rule_evidence(features: dict[str, float]) -> list[dict[str, str | int]]:
             }
         )
     if features["suspicious_token_count"]:
-        evidence.append(
-            {
-                "type": "rule",
-                "severity": "low",
-                "points": min(12, int(features["suspicious_token_count"]) * 4),
-                "title": "Sensitive-action wording",
-                "description": "The URL contains terms commonly used in account or sign-in flows.",
-            }
-        )
+        token_note = f" ({', '.join(matched_tokens)})" if matched_tokens else ""
+        item: dict[str, str | int] = {
+            "type": "rule",
+            "source": "url",
+            "severity": "low",
+            "points": min(12, int(features["suspicious_token_count"]) * 4),
+            "title": "Sensitive-action wording",
+            "description": f"The URL contains terms commonly used in account or sign-in flows{token_note}.",
+        }
+        if matched_tokens:
+            item["matched"] = ", ".join(matched_tokens)
+        evidence.append(item)
     if features["at_count"]:
         evidence.append(
             {
                 "type": "rule",
+                "source": "url",
                 "severity": "medium",
                 "points": 12,
                 "title": "At-sign in URL",
@@ -219,6 +242,7 @@ def rule_evidence(features: dict[str, float]) -> list[dict[str, str | int]]:
         evidence.append(
             {
                 "type": "rule",
+                "source": "url",
                 "severity": "low",
                 "points": 5,
                 "title": "Encoded characters",
@@ -229,6 +253,7 @@ def rule_evidence(features: dict[str, float]) -> list[dict[str, str | int]]:
         evidence.append(
             {
                 "type": "rule",
+                "source": "url",
                 "severity": "low",
                 "points": 2,
                 "title": "HTTP without TLS",

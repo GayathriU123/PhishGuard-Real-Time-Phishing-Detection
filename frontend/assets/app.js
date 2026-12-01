@@ -47,6 +47,16 @@
     }, 3500);
   }
 
+  function escapeHtml(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function formatTime(isoString) {
     if (!isoString) return 'N/A';
     try {
@@ -110,6 +120,188 @@
       dot.className = 'status-dot warning';
       label.textContent = `Threat Feed: Offline`;
     }
+  }
+
+  async function updateSidebarQueueBadge() {
+    const badge = document.getElementById('sidebarQueueCount');
+    if (!badge) return;
+    try {
+      const data = await apiFetch('/api/v1/reports/metrics');
+      if (data && data.operations && typeof data.operations.pending_reviews === 'number') {
+        badge.textContent = data.operations.pending_reviews;
+      }
+    } catch (_) {}
+  }
+
+  // --- Shared Forensics Renderers ---
+  function renderEvidenceItems(evidence) {
+    if (!evidence || evidence.length === 0) {
+      return `
+        <div class="alert-banner alert-info" style="margin-bottom: 0;">
+          <div>No suspicious heuristic triggers or threat-intel matches were detected.</div>
+        </div>
+      `;
+    }
+    return evidence.map(e => {
+      const severity = ['high', 'medium', 'low', 'info'].includes(e.severity) ? e.severity : 'info';
+      const sourceLabel = e.source ? String(e.source).toUpperCase() : (e.type ? String(e.type).toUpperCase() : '');
+      const pointsLabel = e.points ? ` (+${e.points} pts)` : '';
+      const metaParts = [];
+      if (e.matched) metaParts.push(`Indicator: <code>${escapeHtml(e.matched)}</code>`);
+      if (e.url) metaParts.push(`URL: <code>${escapeHtml(e.url)}</code>`);
+      return `
+        <div class="evidence-item ${severity}">
+          <div style="width: 100%;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+              <div class="evidence-title">${escapeHtml(e.title)}${pointsLabel}</div>
+              ${sourceLabel ? `<span class="badge badge-info" style="font-size: 0.65rem;">${escapeHtml(sourceLabel)}</span>` : ''}
+            </div>
+            <div class="evidence-desc">${escapeHtml(e.description)}</div>
+            ${metaParts.length > 0 ? `<div style="font-size: 0.76rem; color: var(--text-muted); margin-top: 0.3rem; word-break: break-all;">${metaParts.join(' &middot; ')}</div>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function resolveEmailFields(details) {
+    const emailInfo = (details && (details.email || details.sender_analysis)) || {};
+    const urls = (details && (details.urls || details.url_results)) || [];
+
+    const fromDisplay =
+      emailInfo.from ||
+      emailInfo.sender_address ||
+      (emailInfo.sender_domain ? `${emailInfo.sender_domain} (domain only)` : null) ||
+      'Not provided';
+    const toDisplay =
+      emailInfo.to ||
+      (Array.isArray(emailInfo.recipient_addresses) && emailInfo.recipient_addresses.length > 0
+        ? emailInfo.recipient_addresses.join(', ')
+        : null) ||
+      'Not provided';
+    const replyToDisplay =
+      emailInfo.reply_to ||
+      emailInfo.reply_to_address ||
+      (emailInfo.reply_to_domain ? `${emailInfo.reply_to_domain} (domain only)` : null) ||
+      'Not provided';
+    const subjectDisplay = emailInfo.subject || 'Not provided';
+    const dateDisplay = emailInfo.date || 'Not provided';
+    const messageIdDisplay = emailInfo.message_id || 'Not provided';
+
+    const hasBothDomains = Boolean(emailInfo.sender_domain && emailInfo.reply_to_domain);
+    const isMismatch =
+      typeof emailInfo.reply_to_mismatch === 'boolean'
+        ? emailInfo.reply_to_mismatch
+        : Boolean(hasBothDomains && emailInfo.sender_domain !== emailInfo.reply_to_domain);
+
+    let domainComparisonMsg = 'Insufficient sender information to compare domains.';
+    if (emailInfo.domain_comparison && emailInfo.domain_comparison.message) {
+      domainComparisonMsg = emailInfo.domain_comparison.message;
+    } else if (hasBothDomains) {
+      domainComparisonMsg = isMismatch
+        ? `From (${emailInfo.sender_domain}) and Reply-To (${emailInfo.reply_to_domain}) domains differ.`
+        : `From and Reply-To domains match (${emailInfo.sender_domain}).`;
+    }
+
+    return {
+      fromDisplay,
+      toDisplay,
+      replyToDisplay,
+      subjectDisplay,
+      dateDisplay,
+      messageIdDisplay,
+      isMismatch,
+      domainComparisonMsg,
+      urls,
+    };
+  }
+
+  function renderEmailForensicsSections(c, details) {
+    const resolved = resolveEmailFields(details);
+    const urls = resolved.urls;
+    const evidence = details.evidence || [];
+    const anyAvailableModel = urls.some(u => u.model && u.model.status === 'available');
+    const anyUntrainedModel = urls.some(u => !u.model || u.model.status !== 'available');
+
+    let modelScopeNote = 'No HTTP/HTTPS hyperlinks were extracted, so supervised URL model inference did not run (PhishGuard ML evaluates extracted URLs only, not email prose).';
+    if (urls.length > 0 && anyAvailableModel && !anyUntrainedModel) {
+      modelScopeNote = 'Scores shown below are supervised URL classifier estimates for each extracted link (not an email-body probability). Absence from threat feeds is not a guarantee of safety.';
+    } else if (urls.length > 0) {
+      modelScopeNote = 'No trained URL model artifact is currently available for one or more links; URL verdicts rely on deterministic structural rules and PhishTank feed lookups.';
+    }
+
+    return `
+      <!-- Headers Table -->
+      <div style="background-color: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1rem; margin-bottom: 1.25rem;">
+        <div style="display: grid; grid-template-columns: 150px 1fr; gap: 0.5rem 0.75rem; font-size: 0.85rem; align-items: start;">
+          <span style="color: var(--text-muted); font-weight: 600;">From:</span>
+          <span style="font-family: var(--font-mono); word-break: break-word;">${escapeHtml(resolved.fromDisplay)}</span>
+          <span style="color: var(--text-muted); font-weight: 600;">To:</span>
+          <span style="font-family: var(--font-mono); word-break: break-word;">${escapeHtml(resolved.toDisplay)}</span>
+          <span style="color: var(--text-muted); font-weight: 600;">Reply-To:</span>
+          <span style="font-family: var(--font-mono); word-break: break-word; ${resolved.isMismatch ? 'color: var(--phish); font-weight: 700;' : ''}">${escapeHtml(resolved.replyToDisplay)}${resolved.isMismatch ? ' (MISMATCH DETECTED)' : ''}</span>
+          <span style="color: var(--text-muted); font-weight: 600;">Domain Check:</span>
+          <span style="color: ${resolved.isMismatch ? 'var(--phish)' : 'var(--text-main)'}; font-weight: ${resolved.isMismatch ? '600' : '400'};">${escapeHtml(resolved.domainComparisonMsg)}</span>
+          <span style="color: var(--text-muted); font-weight: 600;">Subject:</span>
+          <span style="word-break: break-word; font-weight: 600;">${escapeHtml(resolved.subjectDisplay)}</span>
+          <span style="color: var(--text-muted); font-weight: 600;">Date:</span>
+          <span>${escapeHtml(resolved.dateDisplay)}</span>
+          <span style="color: var(--text-muted); font-weight: 600;">Message-ID:</span>
+          <span style="font-family: var(--font-mono); font-size: 0.8rem; word-break: break-all;">${escapeHtml(resolved.messageIdDisplay)}</span>
+        </div>
+      </div>
+
+      <!-- Extracted Links Table -->
+      <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--heading); margin-bottom: 0.5rem;">Extracted Hyperlinks (${urls.length})</h4>
+      <p style="font-size: 0.78rem; color: var(--text-muted); margin-bottom: 0.75rem;">${escapeHtml(modelScopeNote)}</p>
+      <div class="table-responsive" style="margin-bottom: 1.5rem;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>URL (Static)</th>
+              <th>Verdict</th>
+              <th>Risk Band</th>
+              <th>URL Model Estimate</th>
+              <th>Threat Feed</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${urls.length > 0 ? urls.map(u => {
+              const hasScore = u.model && u.model.status === 'available' && u.model.score !== null && u.model.score !== undefined;
+              const scoreText = hasScore
+                ? `${(u.model.score * 100).toFixed(1)}% <span style="font-size: 0.75rem; color: var(--text-muted);">(thresh ${(Number(u.model.threshold ?? 0.5) * 100).toFixed(0)}%)</span>`
+                : '<span style="color: var(--text-muted);">Unavailable</span>';
+              const threatMatched = u.threat_intel && u.threat_intel.matched;
+              const threatUnavailable = !u.threat_intel || u.threat_intel.status === 'unavailable';
+              const threatBadge = threatMatched
+                ? '<span class="badge badge-phish">MATCH</span>'
+                : (threatUnavailable
+                  ? '<span class="badge badge-warning">Unavailable</span>'
+                  : '<span class="badge badge-safe">Clean</span>');
+              const queryRedacted = Boolean(u.query_redacted || (u.features && Number(u.features.query_length) > 0));
+              return `
+                <tr>
+                  <td style="font-family: var(--font-mono); font-size: 0.8rem; word-break: break-all;">
+                    ${escapeHtml(u.url_display || u.canonical_host || 'Unknown URL')}
+                    ${queryRedacted ? '<span class="badge badge-info" style="font-size: 0.65rem; margin-left: 0.35rem;" title="Query parameters scored by model/feed and redacted in stored display">?query analyzed</span>' : ''}
+                  </td>
+                  <td>${verdictBadge(u.verdict)}</td>
+                  <td>${riskBadge(u.risk_band)}</td>
+                  <td>${scoreText}</td>
+                  <td>${threatBadge}</td>
+                </tr>
+              `;
+            }).join('') : `<tr><td colspan="5" style="text-align: center; color: var(--text-muted);">No HTTP/HTTPS URLs found in email headers or body.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Evidence -->
+      <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--heading); margin-bottom: 0.75rem;">Evidence &amp; Findings</h4>
+      <div class="evidence-list">
+        ${renderEvidenceItems(evidence)}
+      </div>
+    `;
   }
 
   // --- Router ---
@@ -240,7 +432,7 @@
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
           </div>
           <h3 class="feature-title">Evidence-First Explanations</h3>
-          <p class="feature-desc">Every verdict is backed by 20 structural features, Shannon entropy calculations, character patterns, and deterministic heuristic points.</p>
+          <p class="feature-desc">Every verdict is backed by 16 structural features, Shannon entropy calculations, character patterns, and deterministic heuristic points.</p>
         </div>
 
         <div class="feature-card">
@@ -330,19 +522,20 @@
         resultDiv.innerHTML = `
           <div class="card" style="border: 2px solid var(--primary-border); background-color: var(--primary-subtle);">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
-              <span style="font-weight: 700; color: var(--heading);">Investigation Case #${c.id}</span>
+              <span style="font-weight: 700; color: var(--heading);">Investigation Case #${escapeHtml(c.id)}</span>
               ${verdictBadge(c.verdict)}
             </div>
-            <p style="font-size: 0.9rem; margin-bottom: 0.75rem;">${c.summary}</p>
+            <p style="font-size: 0.9rem; margin-bottom: 0.75rem;">${escapeHtml(c.summary)}</p>
             <div style="display: flex; gap: 0.5rem;">
-              <a href="#/app/cases/${c.id}" class="btn btn-primary btn-sm">Inspect Case Details & Evidence</a>
+              <a href="#/app/cases/${c.id}" class="btn btn-primary btn-sm">Inspect Case Details &amp; Evidence</a>
               <a href="#/app/overview" class="btn btn-secondary btn-sm">Open Dashboard</a>
             </div>
           </div>
         `;
+        updateSidebarQueueBadge();
         showToast('Scan completed and case created!');
       } catch (err) {
-        resultDiv.innerHTML = `<div class="alert-banner alert-warning">Scan failed: ${err.message}</div>`;
+        resultDiv.innerHTML = `<div class="alert-banner alert-warning">Scan failed: ${escapeHtml(err.message)}</div>`;
       }
     });
   }
@@ -458,14 +651,22 @@
         apiFetch('/api/v1/model/card').catch(() => null)
       ]);
 
-      if (casesRes) {
-        document.getElementById('kpiTotalScans').textContent = casesRes.total || 0;
-        const pendingCount = (casesRes.cases || []).filter(c => c.review_status === 'pending').length;
+      const ops = metricsRes && metricsRes.operations ? metricsRes.operations : null;
+      const caseList = casesRes ? (casesRes.items || casesRes.cases || []) : [];
+
+      if (ops || casesRes) {
+        const totalScans = ops ? (ops.total_scans || 0) : (casesRes.total || caseList.length);
+        const pendingCount = ops
+          ? (ops.pending_reviews || 0)
+          : caseList.filter(c => c.review_status === 'pending').length;
+        const phishCount = ops && ops.verdicts
+          ? (ops.verdicts.likely_phishing || 0)
+          : caseList.filter(c => c.verdict === 'likely_phishing').length;
+
+        document.getElementById('kpiTotalScans').textContent = totalScans;
         document.getElementById('kpiPendingReviews').textContent = pendingCount;
         const sidebarBadge = document.getElementById('sidebarQueueCount');
         if (sidebarBadge) sidebarBadge.textContent = pendingCount;
-
-        const phishCount = (casesRes.cases || []).filter(c => c.verdict === 'likely_phishing').length;
         document.getElementById('kpiPhishingScans').textContent = phishCount;
       }
 
@@ -479,7 +680,7 @@
         feedContainer.innerHTML = `
           <div style="display: flex; justify-content: space-between; border-bottom: 1px solid var(--border-light); padding-bottom: 0.5rem;">
             <span style="color: var(--text-muted);">Provider</span>
-            <strong>${threatRes.provider || 'PhishTank'}</strong>
+            <strong>${escapeHtml(threatRes.provider || 'PhishTank')}</strong>
           </div>
           <div style="display: flex; justify-content: space-between; border-bottom: 1px solid var(--border-light); padding-bottom: 0.5rem;">
             <span style="color: var(--text-muted);">Verified Records</span>
@@ -487,22 +688,22 @@
           </div>
           <div style="display: flex; justify-content: space-between; border-bottom: 1px solid var(--border-light); padding-bottom: 0.5rem;">
             <span style="color: var(--text-muted);">Status</span>
-            <span class="badge ${threatRes.status === 'available' ? 'badge-safe' : 'badge-warning'}">${threatRes.status}</span>
+            <span class="badge ${threatRes.status === 'available' ? 'badge-safe' : 'badge-warning'}">${escapeHtml(threatRes.status)}</span>
           </div>
-          <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.5rem;">${threatRes.note || ''}</p>
+          <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.5rem;">${escapeHtml(threatRes.note || '')}</p>
         `;
       }
 
       // Populate recent cases table
       const tbody = document.getElementById('overviewCasesTbody');
-      if (casesRes && casesRes.cases && casesRes.cases.length > 0) {
-        tbody.innerHTML = casesRes.cases.map(c => `
+      if (caseList.length > 0) {
+        tbody.innerHTML = caseList.map(c => `
           <tr>
             <td><a href="#/app/cases/${c.id}" style="font-family: var(--font-mono); font-weight: 600; color: var(--primary); text-decoration: none;">#${c.id}</a></td>
-            <td><span class="badge badge-info">${c.input_type.toUpperCase()}</span></td>
+            <td><span class="badge badge-info">${escapeHtml(c.input_type.toUpperCase())}</span></td>
             <td>${verdictBadge(c.verdict)}</td>
             <td>${riskBadge(c.risk_band)}</td>
-            <td><span class="badge ${c.review_status === 'reviewed' ? 'badge-safe' : 'badge-warning'}">${c.review_status}</span></td>
+            <td><span class="badge ${c.review_status === 'reviewed' ? 'badge-safe' : 'badge-warning'}">${escapeHtml(c.review_status)}</span></td>
             <td>${formatTime(c.submitted_at)}</td>
             <td><a href="#/app/cases/${c.id}" class="btn btn-secondary btn-sm">Inspect</a></td>
           </tr>
@@ -514,16 +715,17 @@
       // Render Verdict Distribution Chart
       const ctx = document.getElementById('verdictChart');
       if (ctx && window.Chart) {
-        const phish = (casesRes.cases || []).filter(c => c.verdict === 'likely_phishing').length;
-        const review = (casesRes.cases || []).filter(c => c.verdict === 'needs_review').length;
-        const safe = (casesRes.cases || []).filter(c => c.verdict === 'no_known_threat').length;
+        const phish = ops && ops.verdicts ? (ops.verdicts.likely_phishing || 0) : caseList.filter(c => c.verdict === 'likely_phishing').length;
+        const review = ops && ops.verdicts ? (ops.verdicts.needs_review || 0) : caseList.filter(c => c.verdict === 'needs_review').length;
+        const safe = ops && ops.verdicts ? (ops.verdicts.no_known_threat || 0) : caseList.filter(c => c.verdict === 'no_known_threat').length;
+        const hasChartData = (phish + review + safe) > 0;
 
         state.chartInstances['verdictChart'] = new Chart(ctx, {
           type: 'doughnut',
           data: {
             labels: ['Likely Phishing', 'Needs Review', 'No Known Threat'],
             datasets: [{
-              data: [phish || 1, review || 1, safe || 1],
+              data: hasChartData ? [phish, review, safe] : [0, 0, 1],
               backgroundColor: ['#D94B62', '#C47A16', '#178A68'],
               borderWidth: 2,
               borderColor: '#FFFFFF'
@@ -553,7 +755,7 @@
       <div>
         <h2 style="font-size: 1.5rem; font-weight: 800; color: var(--heading);">Supervised URL Scanner</h2>
         <p style="font-size: 0.88rem; color: var(--text-muted);">
-          Extracts 20 lexical features, executes static heuristics, checks the local PhishTank threat feed, and runs supervised model inference. The URL is never visited over the network.
+          Extracts 16 lexical features, executes static heuristics, checks the local PhishTank threat feed, and runs supervised model inference. The URL is never visited over the network.
         </p>
       </div>
 
@@ -634,12 +836,12 @@
             <div class="card-header">
               <div>
                 <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.35rem;">
-                  <h3 class="card-title" style="margin-bottom: 0;">Investigation Result #${c.id}</h3>
+                  <h3 class="card-title" style="margin-bottom: 0;">Investigation Result #${escapeHtml(c.id)}</h3>
                   ${verdictBadge(c.verdict)}
                   ${riskBadge(c.risk_band)}
                 </div>
                 <div style="font-family: var(--font-mono); font-size: 0.88rem; color: var(--text-muted); word-break: break-all;">
-                  ${details.url_display || url}
+                  ${escapeHtml(details.url_display || url)}
                 </div>
               </div>
               <div style="display: flex; gap: 0.5rem;">
@@ -650,7 +852,7 @@
 
             <div class="alert-banner ${c.verdict === 'likely_phishing' ? 'alert-warning' : 'alert-info'}" style="margin-bottom: 1.5rem;">
               <div>
-                <strong>Executive Finding:</strong> ${c.summary}
+                <strong>Executive Finding:</strong> ${escapeHtml(c.summary)}
               </div>
             </div>
 
@@ -686,19 +888,12 @@
             </div>
 
             <!-- Evidence Breakdown -->
-            <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--heading); margin-bottom: 0.75rem;">Evidence & Heuristic Triggers</h4>
+            <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--heading); margin-bottom: 0.75rem;">Evidence &amp; Heuristic Triggers</h4>
             <div class="evidence-list">
-              ${evidence.map(e => `
-                <div class="evidence-item ${e.severity}">
-                  <div>
-                    <div class="evidence-title">${e.title} ${e.points ? `(+${e.points} pts)` : ''}</div>
-                    <div class="evidence-desc">${e.description}</div>
-                  </div>
-                </div>
-              `).join('')}
+              ${renderEvidenceItems(evidence)}
             </div>
 
-            <!-- 20 Static URL Features -->
+            <!-- 16 Static URL Features -->
             <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--heading); margin-top: 1.5rem; margin-bottom: 0.25rem;">Extracted Static Lexical Features</h4>
             <div class="features-chips-container">
               ${Object.entries(features).map(([k, v]) => `
@@ -757,12 +952,12 @@
             <h3 class="card-title">Upload .EML File</h3>
           </div>
           <form id="uploadEmlForm">
-            <div style="border: 2px dashed var(--border); border-radius: var(--radius-md); padding: 3rem 1.5rem; text-align: center; margin-bottom: 1.25rem; background-color: var(--canvas);">
+            <div id="emlDropZone" style="border: 2px dashed var(--border); border-radius: var(--radius-md); padding: 3rem 1.5rem; text-align: center; margin-bottom: 1.25rem; background-color: var(--canvas); transition: border-color 0.15s ease, background-color 0.15s ease;">
               <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="color: var(--primary); margin-bottom: 0.75rem;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="12" y2="12"/><line x1="15" y1="15" x2="12" y2="12"/></svg>
               <p style="font-weight: 600; font-size: 0.95rem; color: var(--heading); margin-bottom: 0.25rem;">Select or Drag .eml File</p>
               <p style="font-size: 0.78rem; color: var(--text-muted); margin-bottom: 1rem;">Supports standard RFC 822 .eml format up to 1 MB</p>
               <input type="file" id="emlFileInput" accept=".eml" style="display: none;">
-              <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('emlFileInput').click()">Browse Files</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="browseEmlBtn">Browse Files</button>
               <div id="selectedFileName" style="font-family: var(--font-mono); font-size: 0.8rem; color: var(--primary); margin-top: 0.75rem;"></div>
             </div>
             <button type="submit" class="btn btn-primary" id="uploadSubmitBtn" style="width: 100%;" disabled>Upload & Inspect .EML</button>
@@ -778,10 +973,13 @@
     const rawText = document.getElementById('emailRawText');
     const loadSampleBtn = document.getElementById('loadSampleEmailBtn');
     const uploadForm = document.getElementById('uploadEmlForm');
+    const dropZone = document.getElementById('emlDropZone');
+    const browseBtn = document.getElementById('browseEmlBtn');
     const fileInput = document.getElementById('emlFileInput');
     const selectedFileName = document.getElementById('selectedFileName');
     const uploadSubmitBtn = document.getElementById('uploadSubmitBtn');
     const resultArea = document.getElementById('emailScanResultArea');
+    let droppedFile = null;
 
     loadSampleBtn.addEventListener('click', () => {
       rawText.value = `From: "PayPal Account Security" <service@notice-paypal-verify.com>
@@ -801,10 +999,38 @@ Thank you for helping us maintain account safety.
 PayPal Security Team`;
     });
 
+    function selectUploadFile(file) {
+      if (!file) return;
+      droppedFile = file;
+      selectedFileName.textContent = `Selected: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+      uploadSubmitBtn.disabled = false;
+    }
+
+    browseBtn.addEventListener('click', () => fileInput.click());
+
     fileInput.addEventListener('change', () => {
-      if (fileInput.files.length > 0) {
-        selectedFileName.textContent = `Selected: ${fileInput.files[0].name} (${(fileInput.files[0].size / 1024).toFixed(1)} KB)`;
-        uploadSubmitBtn.disabled = false;
+      if (fileInput.files && fileInput.files.length > 0) {
+        selectUploadFile(fileInput.files[0]);
+      }
+    });
+
+    dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropZone.style.borderColor = 'var(--primary)';
+      dropZone.style.backgroundColor = 'var(--primary-subtle)';
+    });
+
+    dropZone.addEventListener('dragleave', () => {
+      dropZone.style.borderColor = 'var(--border)';
+      dropZone.style.backgroundColor = 'var(--canvas)';
+    });
+
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.style.borderColor = 'var(--border)';
+      dropZone.style.backgroundColor = 'var(--canvas)';
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        selectUploadFile(e.dataTransfer.files[0]);
       }
     });
 
@@ -821,8 +1047,8 @@ PayPal Security Team`;
 
     uploadForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!fileInput.files || fileInput.files.length === 0) return;
-      const file = fileInput.files[0];
+      const file = (fileInput.files && fileInput.files[0]) || droppedFile;
+      if (!file) return;
       await executeEmailScan('/api/v1/scan/email/upload', {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
@@ -835,88 +1061,45 @@ PayPal Security Team`;
       resultArea.innerHTML = `
         <div class="card" style="text-align: center; padding: 3rem;">
           <div class="spinner"></div>
-          <p style="font-weight: 600; color: var(--heading);">Parsing email headers & scanning embedded links...</p>
+          <p style="font-weight: 600; color: var(--heading);">Parsing email headers &amp; scanning embedded links...</p>
         </div>
       `;
       try {
         const res = await apiFetch(endpoint, options);
         const c = res.case;
         const details = c.details || {};
-        const sender = details.sender_analysis || {};
-        const urls = details.url_results || [];
-        const evidence = details.evidence || [];
+        const resolved = resolveEmailFields(details);
 
         resultArea.innerHTML = `
           <div class="card" style="border-top: 4px solid ${c.verdict === 'likely_phishing' ? 'var(--phish)' : (c.verdict === 'needs_review' ? 'var(--review)' : 'var(--safe)')}">
             <div class="card-header">
               <div>
-                <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.35rem;">
-                  <h3 class="card-title" style="margin-bottom: 0;">Email Investigation #${c.id}</h3>
+                <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.35rem; flex-wrap: wrap;">
+                  <h3 class="card-title" style="margin-bottom: 0;">Email Investigation #${escapeHtml(c.id)}</h3>
                   ${verdictBadge(c.verdict)}
                   ${riskBadge(c.risk_band)}
                 </div>
                 <div style="font-size: 0.88rem; color: var(--text-muted);">
-                  Subject: <strong>${sender.subject || '(No Subject)'}</strong>
+                  Subject: <strong>${escapeHtml(resolved.subjectDisplay)}</strong>
                 </div>
               </div>
               <a href="#/app/cases/${c.id}" class="btn btn-primary btn-sm">Full Case File</a>
             </div>
 
-            <!-- Headers Table -->
-            <div style="background-color: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1rem; margin-bottom: 1.25rem;">
-              <div style="display: grid; grid-template-columns: 120px 1fr; gap: 0.5rem; font-size: 0.85rem;">
-                <span style="color: var(--text-muted); font-weight: 600;">From:</span>
-                <span style="font-family: var(--font-mono);">${sender.from || 'Unknown'}</span>
-                <span style="color: var(--text-muted); font-weight: 600;">Reply-To:</span>
-                <span style="font-family: var(--font-mono); ${sender.reply_to_mismatch ? 'color: var(--phish); font-weight: 700;' : ''}">${sender.reply_to || 'None'} ${sender.reply_to_mismatch ? '(MISMATCH DETECTED)' : ''}</span>
-                <span style="color: var(--text-muted); font-weight: 600;">Date:</span>
-                <span>${sender.date || 'Unknown'}</span>
+            <div class="alert-banner ${c.verdict === 'likely_phishing' ? 'alert-warning' : 'alert-info'}" style="margin-bottom: 1.25rem;">
+              <div>
+                <strong>Executive Finding:</strong> ${escapeHtml(c.summary)}
+                ${typeof details.rule_points === 'number' ? `<span style="margin-left: 0.5rem; font-size: 0.8rem; opacity: 0.85;">(${details.rule_points} rule pts)</span>` : ''}
               </div>
             </div>
 
-            <!-- Extracted Links Table -->
-            <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--heading); margin-bottom: 0.75rem;">Extracted Hyperlinks (${urls.length})</h4>
-            <div class="table-responsive" style="margin-bottom: 1.5rem;">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>URL</th>
-                    <th>Verdict</th>
-                    <th>Risk Band</th>
-                    <th>Model Score</th>
-                    <th>Threat Feed</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${urls.length > 0 ? urls.map(u => `
-                    <tr>
-                      <td style="font-family: var(--font-mono); font-size: 0.8rem; word-break: break-all;">${u.url_display || u.canonical_host}</td>
-                      <td>${verdictBadge(u.verdict)}</td>
-                      <td>${riskBadge(u.risk_band)}</td>
-                      <td>${u.model && u.model.score !== null && u.model.score !== undefined ? (u.model.score * 100).toFixed(1) + '%' : 'N/A'}</td>
-                      <td><span class="badge ${u.threat_intel && u.threat_intel.matched ? 'badge-phish' : 'badge-safe'}">${u.threat_intel && u.threat_intel.matched ? 'MATCH' : 'Clean'}</span></td>
-                    </tr>
-                  `).join('') : `<tr><td colspan="5" style="text-align: center; color: var(--text-muted);">No URLs found in email body.</td></tr>`}
-                </tbody>
-              </table>
-            </div>
-
-            <!-- Evidence -->
-            <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--heading); margin-bottom: 0.75rem;">Evidence & Findings</h4>
-            <div class="evidence-list">
-              ${evidence.map(e => `
-                <div class="evidence-item ${e.severity}">
-                  <div>
-                    <div class="evidence-title">${e.title}</div>
-                    <div class="evidence-desc">${e.description}</div>
-                  </div>
-                </div>
-              `).join('')}
-            </div>
+            ${renderEmailForensicsSections(c, details)}
           </div>
         `;
+        updateSidebarQueueBadge();
+        showToast('Email investigation completed and saved!');
       } catch (err) {
-        resultArea.innerHTML = `<div class="alert-banner alert-warning">Email analysis failed: ${err.message}</div>`;
+        resultArea.innerHTML = `<div class="alert-banner alert-warning">Email analysis failed: ${escapeHtml(err.message)}</div>`;
       }
     }
   }
@@ -950,57 +1133,127 @@ PayPal Security Team`;
       const details = c.details || {};
       const timeline = c.timeline || [];
       const evidence = details.evidence || [];
+      const originalVerdict = details.verdict;
+      const wasOverridden = Boolean(originalVerdict && originalVerdict !== c.verdict);
+
+      let typeSpecificSection = '';
+      if (c.input_type === 'email') {
+        typeSpecificSection = renderEmailForensicsSections(c, details);
+      } else {
+        const model = details.model || {};
+        const threat = details.threat_intel || {};
+        const features = details.features || {};
+        typeSpecificSection = `
+          <div style="background-color: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.9rem 1rem; margin-bottom: 1.25rem; font-family: var(--font-mono); font-size: 0.85rem; word-break: break-all;">
+            <strong>Target URL:</strong> ${escapeHtml(details.url_display || details.canonical_host || 'Not provided')}
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1.25rem; margin-bottom: 1.5rem;">
+            <div class="card" style="background-color: var(--canvas);">
+              <h4 style="font-size: 0.9rem; font-weight: 700; color: var(--heading); margin-bottom: 0.5rem;">Supervised URL Model Estimate</h4>
+              <div style="font-size: 1.6rem; font-weight: 800; color: ${model.prediction === 'phishing' ? 'var(--phish)' : 'var(--safe)'};">
+                ${model.score !== null && model.score !== undefined ? (model.score * 100).toFixed(1) + '%' : 'Unavailable'}
+              </div>
+              <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.25rem;">
+                Threshold: <strong>${model.threshold !== null && model.threshold !== undefined ? (model.threshold * 100).toFixed(0) + '%' : 'N/A'}</strong> | Version: <strong>${escapeHtml(model.model_version || 'Untrained')}</strong>
+              </div>
+            </div>
+
+            <div class="card" style="background-color: var(--canvas);">
+              <h4 style="font-size: 0.9rem; font-weight: 700; color: var(--heading); margin-bottom: 0.5rem;">Threat Intelligence Feed</h4>
+              <span class="badge ${threat.matched ? 'badge-phish' : 'badge-safe'}" style="font-size: 0.85rem; padding: 0.35rem 0.75rem;">
+                ${threat.matched ? 'Verified Threat Match' : 'No Threat Match Found'}
+              </span>
+              <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.5rem;">
+                Provider: <strong>${escapeHtml(threat.provider || 'PhishTank')}</strong>
+              </div>
+            </div>
+          </div>
+
+          <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--heading); margin-bottom: 0.75rem;">Evidence &amp; Findings</h4>
+          <div class="evidence-list" style="margin-bottom: 1.5rem;">
+            ${renderEvidenceItems(evidence)}
+          </div>
+
+          ${Object.keys(features).length > 0 ? `
+            <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--heading); margin-bottom: 0.25rem;">Extracted Static Lexical Features</h4>
+            <div class="features-chips-container" style="margin-bottom: 1.5rem;">
+              ${Object.entries(features).map(([k, v]) => `
+                <div class="feature-chip">
+                  <span>${escapeHtml(k)}:</span>
+                  <span class="feature-chip-val">${typeof v === 'number' ? (Number.isInteger(v) ? v : v.toFixed(3)) : escapeHtml(v)}</span>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        `;
+      }
+
+      const timelineEventsHtml = `
+        <div class="timeline-event">
+          <div class="timeline-dot"></div>
+          <div class="timeline-content">
+            <div>
+              <span class="timeline-actor">phishguard-scanner</span>
+              <span class="badge badge-info" style="font-size: 0.65rem;">CASE_CREATED</span>
+              <span class="timeline-time">${formatTime(c.submitted_at)}</span>
+            </div>
+            <div class="timeline-msg">
+              Automated investigation recorded initial recommendation: <strong>${escapeHtml(originalVerdict || c.verdict)}</strong> (${escapeHtml(details.risk_band || c.risk_band)} risk).
+            </div>
+          </div>
+        </div>
+        ${timeline.map(t => {
+          const actionLabel = t.decision || t.action || 'review_recorded';
+          const eventTime = t.created_at || t.timestamp;
+          const reasonText = t.reason || (t.metadata && t.metadata.reason) || '';
+          const transition = (t.previous_verdict && t.new_verdict)
+            ? `Verdict updated: ${escapeHtml(t.previous_verdict)} &rarr; ${escapeHtml(t.new_verdict)}. `
+            : '';
+          return `
+            <div class="timeline-event">
+              <div class="timeline-dot"></div>
+              <div class="timeline-content">
+                <div>
+                  <span class="timeline-actor">${escapeHtml(t.actor || 'local-reviewer')}</span>
+                  <span class="badge badge-info" style="font-size: 0.65rem;">${escapeHtml(actionLabel)}</span>
+                  <span class="timeline-time">${formatTime(eventTime)}</span>
+                </div>
+                <div class="timeline-msg">
+                  ${transition}${reasonText ? `Reason: "${escapeHtml(reasonText)}"` : ''}
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      `;
 
       document.getElementById('caseDetailContent').innerHTML = `
         <div class="card" style="margin-top: 1.25rem; border-top: 4px solid ${c.verdict === 'likely_phishing' ? 'var(--phish)' : (c.verdict === 'needs_review' ? 'var(--review)' : 'var(--safe)')}">
           <div class="card-header">
             <div>
-              <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.5rem;">
-                <span style="font-size: 1.2rem; font-weight: 800; color: var(--heading);">Case #${c.id}</span>
-                <span class="badge badge-info">${c.input_type.toUpperCase()}</span>
+              <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.5rem; flex-wrap: wrap;">
+                <span style="font-size: 1.2rem; font-weight: 800; color: var(--heading);">Case #${escapeHtml(c.id)}</span>
+                <span class="badge badge-info">${escapeHtml(c.input_type.toUpperCase())}</span>
                 ${verdictBadge(c.verdict)}
                 ${riskBadge(c.risk_band)}
-                <span class="badge ${c.review_status === 'reviewed' ? 'badge-safe' : 'badge-warning'}">${c.review_status}</span>
+                <span class="badge ${c.review_status === 'reviewed' ? 'badge-safe' : 'badge-warning'}">${escapeHtml(c.review_status)}</span>
               </div>
-              <p style="font-size: 0.95rem; color: var(--text-main); font-weight: 500;">${c.summary}</p>
+              <p style="font-size: 0.95rem; color: var(--text-main); font-weight: 500;">${escapeHtml(c.summary)}</p>
+              ${wasOverridden ? `<p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.35rem;">Original automated recommendation preserved: <strong>${escapeHtml(originalVerdict)}</strong></p>` : ''}
             </div>
             <div style="text-align: right; font-size: 0.78rem; color: var(--text-muted);">
               <div>Submitted: <strong>${formatTime(c.submitted_at)}</strong></div>
-              <div>Model: <strong>${c.model_version || 'Untrained'}</strong></div>
+              <div>Model: <strong>${escapeHtml(c.model_version || (details.model_status === 'not_evaluated' ? 'N/A (No URLs)' : 'Untrained'))}</strong></div>
             </div>
           </div>
 
-          <!-- Evidence List -->
-          <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--heading); margin-bottom: 0.75rem;">Evidence & Findings</h4>
-          <div class="evidence-list" style="margin-bottom: 1.5rem;">
-            ${evidence.map(e => `
-              <div class="evidence-item ${e.severity}">
-                <div>
-                  <div class="evidence-title">${e.title} ${e.points ? `(+${e.points} pts)` : ''}</div>
-                  <div class="evidence-desc">${e.description}</div>
-                </div>
-              </div>
-            `).join('')}
-          </div>
+          ${typeSpecificSection}
 
           <!-- Timeline & Immutable Audit History -->
-          <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--heading); margin-bottom: 0.75rem;">Immutable Case Timeline</h4>
+          <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--heading); margin-top: 1.5rem; margin-bottom: 0.75rem;">Immutable Case Timeline</h4>
           <div class="timeline">
-            ${timeline.map(t => `
-              <div class="timeline-event">
-                <div class="timeline-dot"></div>
-                <div class="timeline-content">
-                  <div>
-                    <span class="timeline-actor">${t.actor}</span>
-                    <span class="badge badge-info" style="font-size: 0.65rem;">${t.action}</span>
-                    <span class="timeline-time">${formatTime(t.timestamp)}</span>
-                  </div>
-                  <div class="timeline-msg">
-                    ${t.metadata && t.metadata.reason ? `Reason: "${t.metadata.reason}"` : (t.metadata && t.metadata.summary ? t.metadata.summary : JSON.stringify(t.metadata))}
-                  </div>
-                </div>
-              </div>
-            `).join('')}
+            ${timelineEventsHtml}
           </div>
         </div>
       `;
@@ -1045,24 +1298,25 @@ PayPal Security Team`;
     try {
       const res = await apiFetch('/api/v1/cases?review_status=pending&limit=50');
       const list = document.getElementById('reviewQueueList');
-      if (res && res.cases && res.cases.length > 0) {
+      const pendingCases = (res && (res.items || res.cases)) || [];
+      if (pendingCases.length > 0) {
         list.innerHTML = `
           <div style="display: flex; flex-direction: column; gap: 1rem;">
-            ${res.cases.map(c => `
+            ${pendingCases.map(c => `
               <div class="card" style="display: flex; justify-content: space-between; align-items: center; border-left: 4px solid var(--review);">
                 <div>
                   <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.35rem;">
-                    <a href="#/app/cases/${c.id}" style="font-family: var(--font-mono); font-weight: 700; color: var(--heading); text-decoration: none;">Case #${c.id}</a>
-                    <span class="badge badge-info">${c.input_type.toUpperCase()}</span>
+                    <a href="#/app/cases/${c.id}" style="font-family: var(--font-mono); font-weight: 700; color: var(--heading); text-decoration: none;">Case #${escapeHtml(c.id)}</a>
+                    <span class="badge badge-info">${escapeHtml(c.input_type.toUpperCase())}</span>
                     ${verdictBadge(c.verdict)}
                     ${riskBadge(c.risk_band)}
                   </div>
-                  <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 0.25rem;">${c.summary}</p>
+                  <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 0.25rem;">${escapeHtml(c.summary)}</p>
                   <span style="font-size: 0.75rem; color: var(--text-muted);">Submitted: ${formatTime(c.submitted_at)}</span>
                 </div>
                 <div style="display: flex; gap: 0.5rem;">
                   <a href="#/app/cases/${c.id}" class="btn btn-secondary btn-sm">Inspect</a>
-                  <button type="button" class="btn btn-primary btn-sm queue-review-btn" data-id="${c.id}">Review</button>
+                  <button type="button" class="btn btn-primary btn-sm queue-review-btn" data-id="${escapeHtml(c.id)}">Review</button>
                 </div>
               </div>
             `).join('')}
@@ -1140,6 +1394,37 @@ PayPal Security Team`;
       </div>
     `;
 
+    let loadedCases = [];
+
+    function renderRows() {
+      const tbody = document.getElementById('investigationsTbody');
+      const query = (document.getElementById('caseSearchInput').value || '').trim().toLowerCase();
+      const filtered = query
+        ? loadedCases.filter(c =>
+            String(c.id || '').toLowerCase().includes(query) ||
+            String(c.summary || '').toLowerCase().includes(query) ||
+            String(c.input_type || '').toLowerCase().includes(query)
+          )
+        : loadedCases;
+
+      if (filtered.length > 0) {
+        tbody.innerHTML = filtered.map(c => `
+          <tr>
+            <td><a href="#/app/cases/${c.id}" style="font-family: var(--font-mono); font-weight: 700; color: var(--primary); text-decoration: none;">#${escapeHtml(c.id)}</a></td>
+            <td><span class="badge badge-info">${escapeHtml(c.input_type.toUpperCase())}</span></td>
+            <td>${verdictBadge(c.verdict)}</td>
+            <td>${riskBadge(c.risk_band)}</td>
+            <td><span class="badge ${c.review_status === 'reviewed' ? 'badge-safe' : 'badge-warning'}">${escapeHtml(c.review_status)}</span></td>
+            <td>${formatTime(c.submitted_at)}</td>
+            <td><span style="font-size: 0.78rem; font-family: var(--font-mono);">${escapeHtml(c.model_version || 'N/A')}</span></td>
+            <td><a href="#/app/cases/${c.id}" class="btn btn-secondary btn-sm">Inspect</a></td>
+          </tr>
+        `).join('');
+      } else {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 2rem;">No matching investigations found.</td></tr>`;
+      }
+    }
+
     async function loadTable() {
       const vFilter = document.getElementById('verdictFilterSelect').value;
       const sFilter = document.getElementById('statusFilterSelect').value;
@@ -1149,28 +1434,14 @@ PayPal Security Team`;
 
       try {
         const res = await apiFetch(url);
-        const tbody = document.getElementById('investigationsTbody');
-        if (res && res.cases && res.cases.length > 0) {
-          tbody.innerHTML = res.cases.map(c => `
-            <tr>
-              <td><a href="#/app/cases/${c.id}" style="font-family: var(--font-mono); font-weight: 700; color: var(--primary); text-decoration: none;">#${c.id}</a></td>
-              <td><span class="badge badge-info">${c.input_type.toUpperCase()}</span></td>
-              <td>${verdictBadge(c.verdict)}</td>
-              <td>${riskBadge(c.risk_band)}</td>
-              <td><span class="badge ${c.review_status === 'reviewed' ? 'badge-safe' : 'badge-warning'}">${c.review_status}</span></td>
-              <td>${formatTime(c.submitted_at)}</td>
-              <td><span style="font-size: 0.78rem; font-family: var(--font-mono);">${c.model_version || 'Untrained'}</span></td>
-              <td><a href="#/app/cases/${c.id}" class="btn btn-secondary btn-sm">Inspect</a></td>
-            </tr>
-          `).join('');
-        } else {
-          tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 2rem;">No matching investigations found.</td></tr>`;
-        }
+        loadedCases = (res && (res.items || res.cases)) || [];
+        renderRows();
       } catch (err) {
-        document.getElementById('investigationsTbody').innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--phish);">Failed to load cases: ${err.message}</td></tr>`;
+        document.getElementById('investigationsTbody').innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--phish);">Failed to load cases: ${escapeHtml(err.message)}</td></tr>`;
       }
     }
 
+    document.getElementById('caseSearchInput').addEventListener('input', renderRows);
     document.getElementById('verdictFilterSelect').addEventListener('change', loadTable);
     document.getElementById('statusFilterSelect').addEventListener('change', loadTable);
     loadTable();
@@ -1179,12 +1450,13 @@ PayPal Security Team`;
     document.getElementById('exportCsvBtn').addEventListener('click', async () => {
       try {
         const res = await apiFetch('/api/v1/cases?limit=100');
-        if (!res || !res.cases || res.cases.length === 0) {
+        const exportList = (res && (res.items || res.cases)) || [];
+        if (exportList.length === 0) {
           showToast('No cases to export', 'warning');
           return;
         }
         const rows = [['ID', 'Input Type', 'Verdict', 'Risk Band', 'Review Status', 'Submitted At', 'Model Version', 'Summary']];
-        res.cases.forEach(c => {
+        exportList.forEach(c => {
           rows.push([c.id, c.input_type, c.verdict, c.risk_band, c.review_status, c.submitted_at, c.model_version || '', `"${(c.summary || '').replace(/"/g, '""')}"`]);
         });
         const csvContent = 'data:text/csv;charset=utf-8,' + rows.map(e => e.join(',')).join('\n');
@@ -1268,16 +1540,38 @@ PayPal Security Team`;
     const hashInput = document.getElementById('hashTestInput');
     const hashResult = document.getElementById('hashTestResult');
 
-    hashForm.addEventListener('submit', (e) => {
+    hashForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const val = hashInput.value.trim();
       if (!val) return;
       hashResult.style.display = 'block';
-      hashResult.innerHTML = `
-        <div class="alert-banner alert-info">
-          <div>Lookup executed against local cache index. URL absence indicates only that it was not matched in this offline snapshot at sync time.</div>
-        </div>
-      `;
+      hashResult.innerHTML = '<div class="spinner"></div>';
+      try {
+        const res = await apiFetch('/api/v1/threat-intel/lookup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: val })
+        });
+        const isMatch = Boolean(res.matched);
+        const isUnavailable = res.status === 'unavailable';
+        hashResult.innerHTML = `
+          <div class="alert-banner ${isMatch ? 'alert-warning' : 'alert-info'}" style="margin-bottom: 0;">
+            <div>
+              <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.35rem; flex-wrap: wrap;">
+                <span class="badge ${isMatch ? 'badge-phish' : (isUnavailable ? 'badge-warning' : 'badge-safe')}">
+                  ${isMatch ? 'Verified PhishTank Match' : (isUnavailable ? 'Feed Unavailable' : 'Not Matched in Cache')}
+                </span>
+                <span style="font-family: var(--font-mono); font-size: 0.8rem;">${escapeHtml(res.url_display || val)}</span>
+              </div>
+              <p style="font-size: 0.8rem; margin: 0;">
+                ${escapeHtml(res.message || '')} Absence from this local snapshot is not a guarantee of safety.
+              </p>
+            </div>
+          </div>
+        `;
+      } catch (err) {
+        hashResult.innerHTML = `<div class="alert-banner alert-warning" style="margin-bottom: 0;">Lookup failed: ${escapeHtml(err.message)}</div>`;
+      }
     });
   }
 
@@ -1309,7 +1603,7 @@ PayPal Security Team`;
               No approved model artifact is currently bundled in <code>ml/models/</code>. In compliance with the project guidelines, no accuracy or evaluation scores are fabricated. Run the training script on approved PhishTank + Tranco data to populate live metrics.
             </p>
             <div style="background-color: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1rem; text-align: left; max-width: 600px; margin: 0 auto; font-family: var(--font-mono); font-size: 0.8rem;">
-              python ml/src/train.py --phishtank ml/data/raw/online-valid.csv --tranco ml/data/raw/tranco.csv
+              python -m ml.src.train_pure
             </div>
           </div>
         `;
@@ -1322,8 +1616,8 @@ PayPal Security Team`;
         <div class="kpi-grid" style="margin-bottom: 1.5rem;">
           <div class="kpi-card">
             <div class="kpi-header"><span>Algorithm</span></div>
-            <div class="kpi-value" style="font-size: 1.25rem;">${card.algorithm || 'Supervised'}</div>
-            <div class="kpi-subtext">Version: <strong>${card.model_version}</strong></div>
+            <div class="kpi-value" style="font-size: 1.25rem;">${escapeHtml(card.algorithm || 'Supervised')}</div>
+            <div class="kpi-subtext">Version: <strong>${escapeHtml(card.model_version)}</strong></div>
           </div>
           <div class="kpi-card">
             <div class="kpi-header"><span>Precision (Phishing)</span></div>
@@ -1338,7 +1632,7 @@ PayPal Security Team`;
           <div class="kpi-card">
             <div class="kpi-header"><span>F1-Score</span></div>
             <div class="kpi-value">${(m.f1 * 100).toFixed(1)}%</div>
-            <div class="kpi-subtext">PR-AUC: <strong>${m.pr_auc ? (m.pr_auc * 100).toFixed(1) + '%' : 'N/A'}</strong></div>
+            <div class="kpi-subtext">PR-AUC: <strong>${m.pr_auc !== undefined && m.pr_auc !== null ? (m.pr_auc * 100).toFixed(1) + '%' : 'N/A'}</strong></div>
           </div>
         </div>
 
@@ -1372,18 +1666,18 @@ PayPal Security Team`;
               </table>
             </div>
             <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.75rem;">
-              Decision threshold calibrated on validation split: <strong>${(card.threshold * 100).toFixed(1)}%</strong>
+              Decision threshold: <strong>${(card.threshold * 100).toFixed(1)}%</strong> | Split: <strong>${m.train_size || 0} train / ${m.test_size || 0} held-out test</strong> (${m.test_positives ?? '?'} phishing, ${m.test_negatives ?? '?'} benign)
             </p>
           </div>
 
           <div class="card">
             <div class="card-header">
-              <h3 class="card-title">20 Extracted URL Features</h3>
+              <h3 class="card-title">16 Extracted URL Features</h3>
             </div>
             <div class="features-chips-container" style="max-height: 220px; overflow-y: auto;">
               ${(card.features || []).map(f => `
                 <div class="feature-chip">
-                  <span>${f}</span>
+                  <span>${escapeHtml(f)}</span>
                 </div>
               `).join('')}
             </div>
@@ -1391,7 +1685,7 @@ PayPal Security Team`;
         </div>
       `;
     } catch (err) {
-      document.getElementById('modelLabContent').innerHTML = `<div class="alert-banner alert-warning">Could not load Model Lab: ${err.message}</div>`;
+      document.getElementById('modelLabContent').innerHTML = `<div class="alert-banner alert-warning">Could not load Model Lab: ${escapeHtml(err.message)}</div>`;
     }
   }
 
@@ -1402,18 +1696,58 @@ PayPal Security Team`;
     container.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: center;">
         <div>
-          <h2 style="font-size: 1.5rem; font-weight: 800; color: var(--heading);">Operational Reports & Evaluation</h2>
-          <p style="font-size: 0.88rem; color: var(--text-muted);">Comprehensive performance analysis of scans, models, and review turnaround.</p>
+          <h2 style="font-size: 1.5rem; font-weight: 800; color: var(--heading);">Operational Reports &amp; Evaluation</h2>
+          <p style="font-size: 0.88rem; color: var(--text-muted);">Live operational metrics, scan distribution, and held-out URL model evaluation.</p>
         </div>
       </div>
+
+      <div id="reportsMetricsArea" style="margin-top: 1.25rem;"><div class="spinner"></div></div>
 
       <div class="card" style="margin-top: 1.25rem;">
         <h3 class="card-title" style="margin-bottom: 1rem;">System Summary Report</h3>
         <p style="font-size: 0.9rem; color: var(--text-muted); line-height: 1.6;">
-          PhishGuard operates as a local-first, explainable phishing investigation workspace. URL scans parse inputs strictly without visiting them. Supervised URL classification is segregated from heuristic rules and threat intelligence feed lookups.
+          PhishGuard operates as a local-first, explainable phishing investigation workspace. URL scans parse inputs strictly without visiting them. Supervised URL classification is segregated from heuristic rules and threat intelligence feed lookups, and email forensics evaluates message headers alongside extracted URLs without rendering HTML or loading remote assets.
         </p>
       </div>
     `;
+
+    try {
+      const data = await apiFetch('/api/v1/reports/metrics');
+      const ops = data.operations || {};
+      const verdicts = ops.verdicts || {};
+      const inputs = ops.input_types || {};
+      const evalMetrics = data.model_evaluation;
+      const area = document.getElementById('reportsMetricsArea');
+
+      area.innerHTML = `
+        <div class="kpi-grid" style="margin-bottom: 1.5rem;">
+          <div class="kpi-card">
+            <div class="kpi-header"><span>Total Scans</span></div>
+            <div class="kpi-value">${ops.total_scans || 0}</div>
+            <div class="kpi-subtext">URLs: <strong>${inputs.url || 0}</strong> &middot; Emails: <strong>${inputs.email || 0}</strong></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-header"><span>Pending Reviews</span></div>
+            <div class="kpi-value" style="color: var(--review);">${ops.pending_reviews || 0}</div>
+            <div class="kpi-subtext">Analyst overrides recorded: <strong>${ops.review_actions || 0}</strong></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-header"><span>Likely Phishing</span></div>
+            <div class="kpi-value" style="color: var(--phish);">${verdicts.likely_phishing || 0}</div>
+            <div class="kpi-subtext">Needs Review: <strong>${verdicts.needs_review || 0}</strong> &middot; Clean: <strong>${verdicts.no_known_threat || 0}</strong></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-header"><span>URL Model Status</span></div>
+            <div class="kpi-value" style="font-size: 1.35rem; color: ${data.model_status === 'available' ? 'var(--safe)' : 'var(--review)'};">
+              ${data.model_status === 'available' ? 'Trained' : 'Untrained'}
+            </div>
+            <div class="kpi-subtext">${evalMetrics ? `Held-out F1: <strong>${(evalMetrics.f1 * 100).toFixed(1)}%</strong> (${evalMetrics.test_size || 0} test)` : 'No held-out metrics loaded'}</div>
+          </div>
+        </div>
+      `;
+    } catch (err) {
+      document.getElementById('reportsMetricsArea').innerHTML = `<div class="alert-banner alert-warning">Could not load operational metrics: ${escapeHtml(err.message)}</div>`;
+    }
   }
 
   // ==========================================================================
@@ -1482,7 +1816,7 @@ PayPal Security Team`;
           <div style="display: flex; gap: 1rem; align-items: flex-start;">
             <div style="background-color: var(--primary-subtle); color: var(--primary); font-weight: 800; width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">2</div>
             <div>
-              <h4 style="font-size: 1.05rem; font-weight: 700; color: var(--heading);">20 Static Feature Extractions</h4>
+              <h4 style="font-size: 1.05rem; font-weight: 700; color: var(--heading);">16 Static Feature Extractions</h4>
               <p style="font-size: 0.88rem; color: var(--text-muted); margin-top: 0.25rem;">Extracts character counts, IP-address host signals, Shannon entropy, hyphens, subdomain depths, and TLD characteristics.</p>
             </div>
           </div>
@@ -1634,6 +1968,7 @@ PayPal Security Team`;
           });
           closeReviewModal();
           showToast('Review decision recorded and logged to audit timeline!');
+          updateSidebarQueueBadge();
           handleRoute(); // Refresh current view
         } catch (err) {
           showToast(`Review submission failed: ${err.message}`, 'warning');
@@ -1649,6 +1984,7 @@ PayPal Security Team`;
     window.addEventListener('hashchange', handleRoute);
     initReviewModal();
     updateThreatFeedStatus();
+    updateSidebarQueueBadge();
     handleRoute();
   }
 

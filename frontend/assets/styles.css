@@ -754,6 +754,10 @@ body {
   border-left: 4px solid var(--review);
 }
 
+.evidence-item.low {
+  border-left: 4px solid #64748B;
+}
+
 .evidence-item.info {
   border-left: 4px solid var(--info);
 }

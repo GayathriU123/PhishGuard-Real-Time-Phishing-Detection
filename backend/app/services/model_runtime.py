@@ -54,10 +54,15 @@ def predict_url(features: dict[str, float]) -> dict[str, object]:
         }
     ordered = {name: features[name] for name in FEATURE_COLUMNS}
     estimator = artifact["estimator"]
-    try:
-        import pandas as pd
-        input_data = pd.DataFrame([ordered])
-    except Exception:
+    estimator_module = getattr(type(estimator), "__module__", "")
+    if estimator_module.startswith("sklearn"):
+        try:
+            import pandas as pd
+
+            input_data = pd.DataFrame([ordered])
+        except Exception:
+            input_data = [[ordered[name] for name in FEATURE_COLUMNS]]
+    else:
         input_data = [[ordered[name] for name in FEATURE_COLUMNS]]
     score = float(estimator.predict_proba(input_data)[0][1])
     threshold = float(artifact["threshold"])

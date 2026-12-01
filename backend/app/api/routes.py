@@ -10,7 +10,8 @@ from backend.app.services.scanner import (
     evaluate_url,
     model_version_from,
 )
-from backend.app.services.threat_intel import feed_status
+from backend.app.services.threat_intel import feed_status, lookup_url
+from ml.src.features import redact_url
 
 router = APIRouter()
 
@@ -111,6 +112,18 @@ def get_threat_intel() -> dict[str, object]:
         return feed_status()
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/threat-intel/lookup")
+def lookup_threat_intel(payload: URLScanRequest) -> dict[str, object]:
+    try:
+        url_display = redact_url(payload.url)
+        result = lookup_url(payload.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {**result, "url_display": url_display}
 
 
 @router.get("/model/card")

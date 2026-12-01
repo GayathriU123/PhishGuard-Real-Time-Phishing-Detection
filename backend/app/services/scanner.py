@@ -22,12 +22,12 @@ def _risk_band(verdict: str, rule_points: int) -> str:
 
 
 def evaluate_url(value: str) -> dict[str, object]:
-    _, _, canonical_host = parse_http_url(value)
+    _, parsed, canonical_host = parse_http_url(value)
     features = extract_url_features(value)
     normalized_display = redact_url(value)
     model = predict_url(features)
     intelligence = lookup_url(value)
-    rules = rule_evidence(features)
+    rules = rule_evidence(features, value)
     rule_points = sum(int(item["points"]) for item in rules)
 
     if intelligence["matched"]:
@@ -54,14 +54,16 @@ def evaluate_url(value: str) -> dict[str, object]:
         verdict = "no_known_threat"
         summary = "No known threat was detected; this is not a safety guarantee."
 
-    evidence = list(rules)
+    evidence: list[dict[str, object]] = [dict(item) for item in rules]
     if model["status"] == "available":
         evidence.append(
             {
                 "type": "model",
+                "source": "model",
                 "severity": "high" if model["prediction"] == "phishing" else "info",
                 "points": 0,
                 "title": "Supervised URL model",
+                "matched": f"{float(model['score']):.1%} (threshold {float(model['threshold']):.2f})",
                 "description": (
                     f"Model estimate: {float(model['score']):.1%}; "
                     f"validation threshold: {float(model['threshold']):.2f}."
@@ -72,6 +74,7 @@ def evaluate_url(value: str) -> dict[str, object]:
         evidence.append(
             {
                 "type": "model",
+                "source": "model",
                 "severity": "info",
                 "points": 0,
                 "title": "Supervised URL model unavailable",
@@ -82,6 +85,7 @@ def evaluate_url(value: str) -> dict[str, object]:
         evidence.append(
             {
                 "type": "threat_intel",
+                "source": "threat_intel",
                 "severity": "high",
                 "points": 0,
                 "title": "PhishTank exact URL match",
@@ -93,6 +97,7 @@ def evaluate_url(value: str) -> dict[str, object]:
         "url_display": normalized_display,
         "url_hash": url_hash(value),
         "canonical_host": canonical_host,
+        "query_redacted": bool(parsed.query),
         "verdict": verdict,
         "risk_band": _risk_band(verdict, rule_points),
         "summary": summary,
@@ -107,9 +112,12 @@ def evaluate_url(value: str) -> dict[str, object]:
 
 def evaluate_email(raw: bytes) -> dict[str, object]:
     parsed_email = parse_email(raw)
-    findings: list[dict[str, object]] = list(parsed_email["signals"])
+    message_rules: list[dict[str, object]] = [dict(item) for item in parsed_email["signals"]]
+    findings: list[dict[str, object]] = [dict(item) for item in message_rules]
     url_findings: list[dict[str, object]] = []
     model_versions: set[str] = set()
+    seen_hashes: set[str] = set()
+
     for candidate in parsed_email["urls"]:
         try:
             result = evaluate_url(str(candidate))
@@ -117,15 +125,59 @@ def evaluate_email(raw: bytes) -> dict[str, object]:
             findings.append(
                 {
                     "type": "rule",
+                    "source": "url",
                     "severity": "medium",
                     "points": 8,
                     "title": "Extracted URL could not be analyzed",
-                    "description": "A message link was not accepted by the HTTP/HTTPS URL parser.",
+                    "matched": str(candidate)[:120],
+                    "description": (
+                        "A link extracted from the message was rejected by the strict HTTP/HTTPS URL parser."
+                    ),
                 }
             )
             continue
+
+        digest = str(result["url_hash"])
+        if digest in seen_hashes:
+            continue
+        seen_hashes.add(digest)
         url_findings.append(result)
-        findings.extend(result["evidence"])
+
+        url_display = str(result["url_display"])
+        for ev in result["evidence"]:
+            ev_copy = dict(ev)
+            ev_type = ev_copy.get("type")
+            if ev_type == "model":
+                model_obj = result["model"]
+                ev_copy["source"] = "url"
+                ev_copy["url"] = url_display
+                if isinstance(model_obj, dict) and model_obj.get("status") == "available":
+                    score = float(model_obj["score"])
+                    threshold = float(model_obj["threshold"])
+                    ev_copy["title"] = f"Supervised URL model estimate ({result['canonical_host']})"
+                    ev_copy["matched"] = f"{score:.1%} (threshold {threshold:.2f})"
+                    ev_copy["description"] = (
+                        f"URL model estimate for {url_display}: {score:.1%} "
+                        f"(validation threshold: {threshold:.2f}). Evaluates extracted URL structure only."
+                    )
+                else:
+                    ev_copy["title"] = f"Supervised URL model unavailable ({result['canonical_host']})"
+                    ev_copy["matched"] = "No trained artifact"
+                    ev_copy["description"] = (
+                        f"No trained URL model is loaded to score {url_display}; heuristic rules and feed lookups remain active."
+                    )
+            elif ev_type == "threat_intel":
+                ev_copy["source"] = "threat_intel"
+                ev_copy["url"] = url_display
+                ev_copy["matched"] = url_display
+            else:
+                ev_copy["source"] = "url"
+                ev_copy["url"] = url_display
+                if ev_copy.get("title") == "Sensitive-action wording":
+                    ev_copy["title"] = "Sensitive-action wording (URL)"
+                ev_copy["description"] = f"For {url_display}: {ev_copy.get('description', '')}"
+            findings.append(ev_copy)
+
         model = result["model"]
         if isinstance(model, dict) and model.get("model_version"):
             model_versions.add(str(model["model_version"]))
@@ -136,40 +188,64 @@ def evaluate_email(raw: bytes) -> dict[str, object]:
     uncertain_link = any(
         result["verdict"] == "needs_review" for result in url_findings
     )
-    message_rules = parsed_email["signals"]
     if phishing_link:
         verdict = "likely_phishing"
-        summary = "At least one extracted URL has a phishing signal; review the message evidence."
-    elif uncertain_link or message_rules:
+        summary = "At least one extracted URL triggered a phishing detection or threat-feed match; review all evidence."
+    elif uncertain_link and message_rules:
         verdict = "needs_review"
-        summary = "Message-level signals or an uncertain URL need human review."
+        summary = "Both message-level indicators and extracted URL signals need human review."
+    elif uncertain_link:
+        verdict = "needs_review"
+        summary = "One or more extracted URL signals need human review."
+    elif message_rules:
+        verdict = "needs_review"
+        summary = "Message-level heuristic indicators need human review."
     else:
         verdict = "no_known_threat"
         summary = "No known threat was detected; this is not a safety guarantee."
+
     rule_points = sum(int(item["points"]) for item in findings)
+    if not url_findings:
+        model_status = "not_evaluated"
+    elif any(
+        isinstance(result["model"], dict)
+        and result["model"].get("status") == "available"
+        for result in url_findings
+    ):
+        model_status = "available"
+    else:
+        model_status = "not_trained"
+
     return {
         "verdict": verdict,
         "risk_band": _risk_band(verdict, rule_points),
+        "rule_points": rule_points,
         "summary": summary,
         "email": {
+            "from": parsed_email["from"],
+            "sender_name": parsed_email["sender_name"],
+            "sender_address": parsed_email["sender_address"],
             "sender_domain": parsed_email["sender_domain"],
+            "to": parsed_email["to"],
+            "recipient_addresses": parsed_email["recipient_addresses"],
+            "reply_to": parsed_email["reply_to"],
+            "reply_to_address": parsed_email["reply_to_address"],
             "reply_to_domain": parsed_email["reply_to_domain"],
+            "reply_to_mismatch": parsed_email["reply_to_mismatch"],
+            "domain_comparison": parsed_email["domain_comparison"],
+            "subject": parsed_email["subject"],
             "has_subject": bool(parsed_email["subject"]),
+            "date": parsed_email["date"],
+            "date_iso": parsed_email["date_iso"],
+            "message_id": parsed_email["message_id"],
+            "extracted_url_count": len(url_findings),
             "message_evidence": message_rules,
         },
         "urls": url_findings,
         "evidence": findings,
         "analyzed_at": datetime.now(timezone.utc).isoformat(),
         "model_versions": sorted(model_versions),
-        "model_status": (
-            "available"
-            if any(
-                isinstance(result["model"], dict)
-                and result["model"].get("status") == "available"
-                for result in url_findings
-            )
-            else "not_trained"
-        ),
+        "model_status": model_status,
     }
 
 

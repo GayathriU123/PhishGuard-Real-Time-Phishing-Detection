@@ -14,12 +14,13 @@ class PureLogisticModel:
         return 1.0 / (1.0 + math.exp(-z))
 
     def predict_proba(self, X):
+        rows = X.to_dict(orient="records") if hasattr(X, "to_dict") else X
         results = []
-        for row in X:
+        for row in rows:
             if isinstance(row, dict):
-                vals = [row.get(name, 0.0) for name in self.feature_names]
+                vals = [float(row.get(name, 0.0)) for name in self.feature_names]
             else:
-                vals = row
+                vals = [float(v) for v in row]
             z = self.bias + sum(w * v for w, v in zip(self.weights, vals))
             prob = self._sigmoid(z)
             results.append([1.0 - prob, prob])

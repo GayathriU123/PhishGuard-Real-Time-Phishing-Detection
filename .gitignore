@@ -7,8 +7,13 @@ __pycache__/
 *.db
 ml/data/raw/*
 !ml/data/raw/.gitkeep
+!ml/data/raw/online-valid.csv
+!ml/data/raw/tranco.csv
 ml/data/processed/*
 !ml/data/processed/.gitkeep
 ml/models/*
 !ml/models/.gitkeep
+!ml/models/url_model.joblib
 *.log
+*.pptx
+create_presentation.py

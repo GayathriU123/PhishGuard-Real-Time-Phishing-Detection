@@ -3,16 +3,19 @@
   "precision": 1.0,
   "recall": 1.0,
   "f1": 1.0,
+  "pr_auc": 1.0,
   "confusion_matrix": [
     [
-      15,
+      9,
       0
     ],
     [
       0,
-      0
+      6
     ]
   ],
   "test_size": 15,
-  "train_size": 35
+  "train_size": 35,
+  "test_positives": 6,
+  "test_negatives": 9
 }
