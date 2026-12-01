@@ -3,11 +3,15 @@ import logging
 import pickle
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
-from backend.app.config import MODEL_PATH
+from backend.app import database
+from backend.app.config import MODEL_PATH, REPORT_PATH, THREAT_FEED_PATH, TRANCO_PATH
 from ml.src.features import FEATURE_COLUMNS
+from ml.src.train_pure import train_pure
 
 logger = logging.getLogger(__name__)
+_retrain_lock = Lock()
 
 
 @lru_cache(maxsize=2)
@@ -101,6 +105,52 @@ def model_card() -> dict[str, object]:
         "dataset": artifact.get("dataset"),
         "note": "Metrics are from the held-out URL test split.",
     }
+
+
+def retrain_from_feedback(trigger: str = "review_feedback") -> dict[str, object]:
+    """Retrain the supervised URL classifier incorporating audited Review Queue labels."""
+    with _retrain_lock:
+        try:
+            prior = model_artifact()
+        except RuntimeError:
+            prior = None
+
+        feedback_samples = database.get_reviewed_feedback_samples()
+        artifact = train_pure(
+            phishtank_path=THREAT_FEED_PATH,
+            tranco_path=TRANCO_PATH,
+            model_path=MODEL_PATH,
+            report_path=REPORT_PATH,
+            feedback_samples=feedback_samples,
+            trigger=trigger,
+            prior_artifact=prior,
+        )
+        _load_artifact.cache_clear()
+
+        dataset_meta = artifact.get("dataset") or {}
+        feedback_used = int(dataset_meta.get("feedback_samples_used") or 0)
+        confirmed_count = int(dataset_meta.get("confirmed_phishing_samples") or 0)
+        fp_count = int(dataset_meta.get("false_positive_samples") or 0)
+        metrics = dict(artifact.get("metrics") or {})
+        version = str(artifact["version"])
+
+        database.record_model_retrain_audit(
+            model_version=version,
+            feedback_count=feedback_used,
+            metrics=metrics,
+            trigger=trigger,
+        )
+
+        return {
+            "status": "retrained",
+            "model_version": version,
+            "trained_at": artifact.get("trained_at"),
+            "trigger": trigger,
+            "feedback_samples_used": feedback_used,
+            "confirmed_phishing_samples": confirmed_count,
+            "false_positive_samples": fp_count,
+            "metrics": metrics,
+        }
 
 
 def metrics_json(artifact: dict[str, object]) -> str:

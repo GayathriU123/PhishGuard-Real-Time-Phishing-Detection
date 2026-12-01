@@ -1,4 +1,6 @@
 import json
+import shutil
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,7 +10,8 @@ from starlette.requests import Request
 
 from backend.app import database
 from backend.app.api import routes
-from backend.app.schemas import EmailScanRequest, URLScanRequest
+from backend.app.schemas import EmailScanRequest, ReviewRequest, URLScanRequest
+from backend.app.services import model_runtime
 from backend.app.services.model_runtime import model_card
 from backend.app.services.scanner import build_case, evaluate_email, evaluate_url
 from backend.app.services.threat_intel import feed_status
@@ -19,12 +22,24 @@ class TestAPIWorkflow(unittest.TestCase):
     def setUpClass(cls):
         cls._tmpdir = tempfile.TemporaryDirectory()
         cls._orig_db_path = database.DATABASE_PATH
+        cls._orig_model_path = model_runtime.MODEL_PATH
+        cls._orig_report_path = model_runtime.REPORT_PATH
         database.DATABASE_PATH = Path(cls._tmpdir.name) / "test_phishguard.sqlite3"
+        model_runtime.MODEL_PATH = Path(cls._tmpdir.name) / "url_model.joblib"
+        model_runtime.REPORT_PATH = Path(cls._tmpdir.name) / "model-evaluation.json"
+        if cls._orig_model_path.is_file():
+            shutil.copy2(cls._orig_model_path, model_runtime.MODEL_PATH)
+        if cls._orig_report_path.is_file():
+            shutil.copy2(cls._orig_report_path, model_runtime.REPORT_PATH)
+        model_runtime._load_artifact.cache_clear()
         database.init_db()
 
     @classmethod
     def tearDownClass(cls):
         database.DATABASE_PATH = cls._orig_db_path
+        model_runtime.MODEL_PATH = cls._orig_model_path
+        model_runtime.REPORT_PATH = cls._orig_report_path
+        model_runtime._load_artifact.cache_clear()
         cls._tmpdir.cleanup()
 
     @staticmethod
@@ -210,6 +225,74 @@ class TestAPIWorkflow(unittest.TestCase):
         metrics = database.operational_metrics()
         self.assertIn("total_scans", metrics)
         self.assertIn("pending_reviews", metrics)
+
+    def test_review_queue_feedback_retrains_and_updates_future_predictions(self):
+        """Review decisions (confirmed_phishing / false_positive) retrain model and shift future scores."""
+        target_url = "https://portal-account-help.example.org/login"
+        initial = routes.scan_url(URLScanRequest(url=target_url))["case"]
+        score_before = float(initial["details"]["model"]["score"])
+        version_before = initial["model_version"]
+
+        # Uncertain decision must NOT retrain or modify model weights
+        uncertain_resp = routes.review_case(
+            initial["id"],
+            ReviewRequest(
+                decision="needs_more_evidence",
+                reason="Escalating for additional registrar verification before labeling.",
+            ),
+        )
+        self.assertEqual(uncertain_resp["model_update"]["status"], "skipped")
+        self.assertEqual(model_card()["model_version"], version_before)
+
+        # Confirmed phishing review MUST retrain and increase future phishing probability on that pattern
+        confirmed_resp = routes.review_case(
+            initial["id"],
+            ReviewRequest(
+                decision="confirmed_phishing",
+                reason="Confirmed credential harvesting kit targeting university accounts.",
+            ),
+        )
+        update_phish = confirmed_resp["model_update"]
+        self.assertEqual(update_phish["status"], "retrained")
+        self.assertGreaterEqual(update_phish["confirmed_phishing_samples"], 1)
+        self.assertIn("-feedback", update_phish["model_version"])
+
+        after_phish = routes.scan_url(URLScanRequest(url=target_url))["case"]
+        score_after_phish = float(after_phish["details"]["model"]["score"])
+        self.assertGreater(score_after_phish, score_before)
+
+        # Overriding the same case as false_positive flips its audited label to 0 and reduces risk score
+        fp_resp = routes.review_case(
+            initial["id"],
+            ReviewRequest(
+                decision="false_positive",
+                reason="Verified legitimate internal sandbox training portal.",
+            ),
+        )
+        update_fp = fp_resp["model_update"]
+        self.assertEqual(update_fp["status"], "retrained")
+        self.assertGreaterEqual(update_fp["false_positive_samples"], 1)
+        self.assertNotEqual(update_fp["model_version"], update_phish["model_version"])
+
+        after_fp = routes.scan_url(URLScanRequest(url=target_url))["case"]
+        score_after_fp = float(after_fp["details"]["model"]["score"])
+        self.assertLess(score_after_fp, score_after_phish)
+
+        # Verify immutable audit log captured model retrain events
+        conn = sqlite3.connect(database.DATABASE_PATH)
+        retrain_audits = conn.execute(
+            "SELECT COUNT(*) FROM audit_events WHERE action = 'model_retrained_from_feedback'"
+        ).fetchone()[0]
+        conn.close()
+        self.assertGreaterEqual(retrain_audits, 2)
+
+        # Explicit /model/retrain endpoint works identically
+        manual_retrain = routes.trigger_model_retrain()
+        self.assertEqual(manual_retrain["model_update"]["status"], "retrained")
+        self.assertEqual(
+            manual_retrain["model_card"]["model_version"],
+            manual_retrain["model_update"]["model_version"],
+        )
 
 
 if __name__ == "__main__":

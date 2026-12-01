@@ -1580,113 +1580,141 @@ PayPal Security Team`;
   // ==========================================================================
   async function renderModelLab(container) {
     container.innerHTML = `
-      <div>
-        <h2 style="font-size: 1.5rem; font-weight: 800; color: var(--heading);">Model Lab & Supervised Learning Transparency</h2>
-        <p style="font-size: 0.88rem; color: var(--text-muted);">
-          Transparent metrics, feature importance ranking, and baseline comparisons from the held-out test split. No fabricated scores.
-        </p>
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;">
+        <div>
+          <h2 style="font-size: 1.5rem; font-weight: 800; color: var(--heading);">Model Lab &amp; Supervised Learning Transparency</h2>
+          <p style="font-size: 0.88rem; color: var(--text-muted);">
+            Transparent metrics, continuous Review Queue feedback learning, and held-out URL split evaluation. No fabricated scores.
+          </p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="retrainModelBtn">Retrain from Reviewed Cases</button>
       </div>
 
       <div id="modelLabContent" style="margin-top: 1.25rem;"><div class="spinner"></div></div>
     `;
 
-    try {
-      const card = await apiFetch('/api/v1/model/card');
-      const content = document.getElementById('modelLabContent');
+    async function loadModelLab() {
+      try {
+        const card = await apiFetch('/api/v1/model/card');
+        const content = document.getElementById('modelLabContent');
 
-      if (card.status !== 'available' || !card.metrics) {
+        if (card.status !== 'available' || !card.metrics) {
+          content.innerHTML = `
+            <div class="card" style="text-align: center; padding: 3rem;">
+              <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="color: var(--review); margin-bottom: 0.75rem;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              <h3 style="font-size: 1.2rem; font-weight: 700; color: var(--heading); margin-bottom: 0.5rem;">Untrained Model State</h3>
+              <p style="font-size: 0.9rem; color: var(--text-muted); max-width: 580px; margin: 0 auto 1.5rem;">
+                No approved model artifact is currently bundled in <code>ml/models/</code>. In compliance with the project guidelines, no accuracy or evaluation scores are fabricated. Run the training script on approved PhishTank + Tranco data to populate live metrics.
+              </p>
+              <div style="background-color: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1rem; text-align: left; max-width: 600px; margin: 0 auto; font-family: var(--font-mono); font-size: 0.8rem;">
+                python -m ml.src.train_pure
+              </div>
+            </div>
+          `;
+          return;
+        }
+
+        const m = card.metrics;
+        const ds = card.dataset || {};
+        const fbCount = ds.feedback_samples_used || 0;
+        const fbConfirmed = ds.confirmed_phishing_samples || 0;
+        const fbFalsePos = ds.false_positive_samples || 0;
         content.innerHTML = `
-          <div class="card" style="text-align: center; padding: 3rem;">
-            <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="color: var(--review); margin-bottom: 0.75rem;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-            <h3 style="font-size: 1.2rem; font-weight: 700; color: var(--heading); margin-bottom: 0.5rem;">Untrained Model State</h3>
-            <p style="font-size: 0.9rem; color: var(--text-muted); max-width: 580px; margin: 0 auto 1.5rem;">
-              No approved model artifact is currently bundled in <code>ml/models/</code>. In compliance with the project guidelines, no accuracy or evaluation scores are fabricated. Run the training script on approved PhishTank + Tranco data to populate live metrics.
-            </p>
-            <div style="background-color: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1rem; text-align: left; max-width: 600px; margin: 0 auto; font-family: var(--font-mono); font-size: 0.8rem;">
-              python -m ml.src.train_pure
+          <!-- Model Metadata Header -->
+          <div class="kpi-grid" style="margin-bottom: 1.5rem;">
+            <div class="kpi-card">
+              <div class="kpi-header"><span>Algorithm</span></div>
+              <div class="kpi-value" style="font-size: 1.25rem;">${escapeHtml(card.algorithm || 'Supervised')}</div>
+              <div class="kpi-subtext">Version: <strong>${escapeHtml(card.model_version)}</strong></div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-header"><span>Precision (Phishing)</span></div>
+              <div class="kpi-value" style="color: var(--primary);">${(m.precision * 100).toFixed(1)}%</div>
+              <div class="kpi-subtext">Held-out test split</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-header"><span>Recall (Phishing)</span></div>
+              <div class="kpi-value" style="color: var(--safe);">${(m.recall * 100).toFixed(1)}%</div>
+              <div class="kpi-subtext">Held-out test split</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-header"><span>Review Feedback</span></div>
+              <div class="kpi-value" style="color: var(--heading);">${fbCount}</div>
+              <div class="kpi-subtext">Confirmed: <strong>${fbConfirmed}</strong> &middot; False Pos: <strong>${fbFalsePos}</strong> &middot; F1: <strong>${(m.f1 * 100).toFixed(1)}%</strong></div>
+            </div>
+          </div>
+
+          <!-- Confusion Matrix & Feature List Grid -->
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-bottom: 1.5rem;">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Held-Out Confusion Matrix</h3>
+              </div>
+              <div class="table-responsive">
+                <table class="data-table" style="text-align: center;">
+                  <thead>
+                    <tr>
+                      <th>Actual \\ Predicted</th>
+                      <th>Predicted Non-Phish</th>
+                      <th>Predicted Phishing</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td style="font-weight: 700; text-align: left;">Actual Non-Phish (Tranco)</td>
+                      <td style="color: var(--safe); font-weight: 700;">${m.confusion_matrix ? m.confusion_matrix[0][0] : 'TN'}</td>
+                      <td style="color: var(--phish); font-weight: 700;">${m.confusion_matrix ? m.confusion_matrix[0][1] : 'FP'}</td>
+                    </tr>
+                    <tr>
+                      <td style="font-weight: 700; text-align: left;">Actual Phishing (PhishTank)</td>
+                      <td style="color: var(--phish); font-weight: 700;">${m.confusion_matrix ? m.confusion_matrix[1][0] : 'FN'}</td>
+                      <td style="color: var(--safe); font-weight: 700;">${m.confusion_matrix ? m.confusion_matrix[1][1] : 'TP'}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.75rem;">
+                Threshold: <strong>${(card.threshold * 100).toFixed(1)}%</strong> | Split: <strong>${m.train_size || 0} train (${fbCount} reviewed) / ${m.test_size || 0} held-out test</strong> | Trigger: <strong>${escapeHtml(ds.retrain_trigger || 'initial')}</strong>
+              </p>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">16 Extracted URL Features</h3>
+              </div>
+              <div class="features-chips-container" style="max-height: 220px; overflow-y: auto;">
+                ${(card.features || []).map(f => `
+                  <div class="feature-chip">
+                    <span>${escapeHtml(f)}</span>
+                  </div>
+                `).join('')}
+              </div>
             </div>
           </div>
         `;
-        return;
+      } catch (err) {
+        document.getElementById('modelLabContent').innerHTML = `<div class="alert-banner alert-warning">Could not load Model Lab: ${escapeHtml(err.message)}</div>`;
       }
-
-      const m = card.metrics;
-      content.innerHTML = `
-        <!-- Model Metadata Header -->
-        <div class="kpi-grid" style="margin-bottom: 1.5rem;">
-          <div class="kpi-card">
-            <div class="kpi-header"><span>Algorithm</span></div>
-            <div class="kpi-value" style="font-size: 1.25rem;">${escapeHtml(card.algorithm || 'Supervised')}</div>
-            <div class="kpi-subtext">Version: <strong>${escapeHtml(card.model_version)}</strong></div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-header"><span>Precision (Phishing)</span></div>
-            <div class="kpi-value" style="color: var(--primary);">${(m.precision * 100).toFixed(1)}%</div>
-            <div class="kpi-subtext">Held-out test split</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-header"><span>Recall (Phishing)</span></div>
-            <div class="kpi-value" style="color: var(--safe);">${(m.recall * 100).toFixed(1)}%</div>
-            <div class="kpi-subtext">Held-out test split</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-header"><span>F1-Score</span></div>
-            <div class="kpi-value">${(m.f1 * 100).toFixed(1)}%</div>
-            <div class="kpi-subtext">PR-AUC: <strong>${m.pr_auc !== undefined && m.pr_auc !== null ? (m.pr_auc * 100).toFixed(1) + '%' : 'N/A'}</strong></div>
-          </div>
-        </div>
-
-        <!-- Confusion Matrix & Feature List Grid -->
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-bottom: 1.5rem;">
-          <div class="card">
-            <div class="card-header">
-              <h3 class="card-title">Held-Out Confusion Matrix</h3>
-            </div>
-            <div class="table-responsive">
-              <table class="data-table" style="text-align: center;">
-                <thead>
-                  <tr>
-                    <th>Actual \\ Predicted</th>
-                    <th>Predicted Non-Phish</th>
-                    <th>Predicted Phishing</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td style="font-weight: 700; text-align: left;">Actual Non-Phish (Tranco)</td>
-                    <td style="color: var(--safe); font-weight: 700;">${m.confusion_matrix ? m.confusion_matrix[0][0] : 'TN'}</td>
-                    <td style="color: var(--phish); font-weight: 700;">${m.confusion_matrix ? m.confusion_matrix[0][1] : 'FP'}</td>
-                  </tr>
-                  <tr>
-                    <td style="font-weight: 700; text-align: left;">Actual Phishing (PhishTank)</td>
-                    <td style="color: var(--phish); font-weight: 700;">${m.confusion_matrix ? m.confusion_matrix[1][0] : 'FN'}</td>
-                    <td style="color: var(--safe); font-weight: 700;">${m.confusion_matrix ? m.confusion_matrix[1][1] : 'TP'}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.75rem;">
-              Decision threshold: <strong>${(card.threshold * 100).toFixed(1)}%</strong> | Split: <strong>${m.train_size || 0} train / ${m.test_size || 0} held-out test</strong> (${m.test_positives ?? '?'} phishing, ${m.test_negatives ?? '?'} benign)
-            </p>
-          </div>
-
-          <div class="card">
-            <div class="card-header">
-              <h3 class="card-title">16 Extracted URL Features</h3>
-            </div>
-            <div class="features-chips-container" style="max-height: 220px; overflow-y: auto;">
-              ${(card.features || []).map(f => `
-                <div class="feature-chip">
-                  <span>${escapeHtml(f)}</span>
-                </div>
-              `).join('')}
-            </div>
-          </div>
-        </div>
-      `;
-    } catch (err) {
-      document.getElementById('modelLabContent').innerHTML = `<div class="alert-banner alert-warning">Could not load Model Lab: ${escapeHtml(err.message)}</div>`;
     }
+
+    document.getElementById('retrainModelBtn').addEventListener('click', async () => {
+      const btn = document.getElementById('retrainModelBtn');
+      btn.disabled = true;
+      btn.textContent = 'Retraining...';
+      try {
+        const res = await apiFetch('/api/v1/model/retrain', { method: 'POST' });
+        const upd = res.model_update || {};
+        showToast(`Model retrained to ${upd.model_version || 'latest'} (${upd.feedback_samples_used || 0} review sample(s))!`);
+        await loadModelLab();
+      } catch (err) {
+        showToast(`Retrain failed: ${err.message}`, 'warning');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Retrain from Reviewed Cases';
+      }
+    });
+
+    await loadModelLab();
   }
 
   // ==========================================================================
@@ -1967,7 +1995,12 @@ PayPal Security Team`;
             body: JSON.stringify({ decision, reason })
           });
           closeReviewModal();
-          showToast('Review decision recorded and logged to audit timeline!');
+          const upd = res && res.model_update;
+          if (upd && upd.status === 'retrained') {
+            showToast(`Review saved & model retrained to ${upd.model_version} (${upd.feedback_samples_used} feedback sample(s))!`);
+          } else {
+            showToast('Review decision recorded and logged to audit timeline!');
+          }
           updateSidebarQueueBadge();
           handleRoute(); // Refresh current view
         } catch (err) {

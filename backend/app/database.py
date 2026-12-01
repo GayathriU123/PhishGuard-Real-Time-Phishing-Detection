@@ -254,3 +254,121 @@ def operational_metrics() -> dict[str, object]:
         "input_types": {row["input_type"]: row["count"] for row in input_rows},
         "daily_scans": [dict(row) for row in recent_rows],
     }
+
+
+def get_reviewed_feedback_samples() -> list[dict[str, object]]:
+    """Return deduplicated URL feature vectors labeled by finalized human reviews."""
+    from ml.src.features import FEATURE_COLUMNS
+
+    with _connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT c.id, c.input_type, c.verdict, c.details_json, re.decision, re.created_at
+            FROM cases c
+            JOIN review_events re ON re.id = (
+                SELECT re2.id
+                FROM review_events re2
+                WHERE re2.case_id = c.id
+                ORDER BY re2.created_at DESC, re2.id DESC
+                LIMIT 1
+            )
+            WHERE c.review_status = 'reviewed'
+              AND re.decision IN ('confirmed_phishing', 'false_positive')
+            ORDER BY re.created_at ASC, re.id ASC
+            """
+        ).fetchall()
+
+    deduped: dict[str, dict[str, object]] = {}
+
+    def _valid_features(raw_feats: object) -> dict[str, float] | None:
+        if not isinstance(raw_feats, dict):
+            return None
+        extracted: dict[str, float] = {}
+        for col in FEATURE_COLUMNS:
+            val = raw_feats.get(col)
+            if not isinstance(val, (int, float)):
+                return None
+            extracted[col] = float(val)
+        return extracted
+
+    for row in rows:
+        label = 1 if row["decision"] == "confirmed_phishing" else 0
+        try:
+            details = json.loads(row["details_json"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(details, dict):
+            continue
+
+        if row["input_type"] == "url":
+            feats = _valid_features(details.get("features"))
+            if feats is None:
+                continue
+            key = str(details.get("url_hash") or row["id"])
+            deduped[key] = {
+                "url_hash": key,
+                "url_display": details.get("url_display"),
+                "features": feats,
+                "label": label,
+                "case_id": row["id"],
+                "decision": row["decision"],
+            }
+        elif row["input_type"] == "email":
+            url_entries = details.get("urls") or []
+            if not isinstance(url_entries, list):
+                continue
+            for idx, url_item in enumerate(url_entries):
+                if not isinstance(url_item, dict):
+                    continue
+                if label == 1 and len(url_entries) > 1 and url_item.get("verdict") != "likely_phishing":
+                    continue
+                feats = _valid_features(url_item.get("features"))
+                if feats is None:
+                    continue
+                key = str(url_item.get("url_hash") or f"{row['id']}:{idx}")
+                deduped[key] = {
+                    "url_hash": key,
+                    "url_display": url_item.get("url_display"),
+                    "features": feats,
+                    "label": label,
+                    "case_id": row["id"],
+                    "decision": row["decision"],
+                }
+
+    return list(deduped.values())
+
+
+def record_model_retrain_audit(
+    model_version: str,
+    feedback_count: int,
+    metrics: dict[str, object],
+    trigger: str,
+    actor: str = "feedback-trainer",
+) -> None:
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).isoformat()
+    with _connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO audit_events (
+                actor, action, entity_type, entity_id, timestamp, metadata_json
+            ) VALUES (?, ?, 'model', ?, ?, ?)
+            """,
+            (
+                actor,
+                "model_retrained_from_feedback",
+                model_version,
+                now,
+                json.dumps(
+                    {
+                        "trigger": trigger,
+                        "feedback_samples_used": feedback_count,
+                        "f1": metrics.get("f1"),
+                        "accuracy": metrics.get("accuracy"),
+                        "test_size": metrics.get("test_size"),
+                    },
+                    ensure_ascii=True,
+                ),
+            ),
+        )

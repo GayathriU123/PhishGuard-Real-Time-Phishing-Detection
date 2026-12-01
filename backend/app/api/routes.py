@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from backend.app import database
 from backend.app.config import MAX_EMAIL_BYTES
 from backend.app.schemas import EmailScanRequest, ReviewRequest, URLScanRequest
-from backend.app.services.model_runtime import model_card
+from backend.app.services.model_runtime import model_card, retrain_from_feedback
 from backend.app.services.scanner import (
     build_case,
     evaluate_email,
@@ -103,7 +103,20 @@ def review_case(case_id: str, payload: ReviewRequest) -> dict[str, object]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if case is None:
         raise HTTPException(status_code=404, detail="Investigation not found.")
-    return {"case": case}
+
+    if payload.decision in {"confirmed_phishing", "false_positive"}:
+        try:
+            model_update: dict[str, object] = retrain_from_feedback(
+                trigger=f"review:{payload.decision}"
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            model_update = {"status": "skipped", "reason": str(exc)}
+    else:
+        model_update = {
+            "status": "skipped",
+            "reason": "Uncertain reviews ('needs_more_evidence') do not update supervised labels.",
+        }
+    return {"case": case, "model_update": model_update}
 
 
 @router.get("/threat-intel")
@@ -132,6 +145,16 @@ def get_model_card() -> dict[str, object]:
         return model_card()
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/model/retrain")
+def trigger_model_retrain() -> dict[str, object]:
+    try:
+        update = retrain_from_feedback(trigger="manual_retrain_from_reviews")
+        card = model_card()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"model_update": update, "model_card": card}
 
 
 @router.get("/reports/metrics")

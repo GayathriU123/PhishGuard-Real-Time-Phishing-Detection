@@ -17,5 +17,6 @@
   "test_size": 15,
   "train_size": 35,
   "test_positives": 6,
-  "test_negatives": 9
+  "test_negatives": 9,
+  "feedback_samples_used": 0
 }

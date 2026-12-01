@@ -19,4 +19,6 @@ MODEL_PATH = configured_path("MODEL_PATH", "ml/models/url_model.joblib")
 THREAT_FEED_PATH = configured_path(
     "THREAT_FEED_PATH", "ml/data/raw/online-valid.csv"
 )
+TRANCO_PATH = configured_path("TRANCO_PATH", "ml/data/raw/tranco.csv")
+REPORT_PATH = configured_path("REPORT_PATH", "ml/reports/model-evaluation.json")
 MAX_EMAIL_BYTES = int(os.getenv("MAX_EMAIL_BYTES", str(1024 * 1024)))
